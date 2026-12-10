@@ -36,6 +36,7 @@
     "searchEntities": "Passende Entität suchen",
     "searchEntityName": "Name oder Entitäts-ID",
     "noMatchingEntities": "Keine passenden Vorschläge. Du kannst die Entitäts-ID direkt eintragen.",
+    "legacyEntitySearch": "Nach Sensor-ID suchen. Dieser EOS-Server liefert keine Maßeinheiten. Prüfe, ob der Zähler kWh meldet.",
     "refineEntitySearch": "{count} Treffer. Grenze die Suche ein, um weitere Entitäten zu finden.",
     "searchOptions": "Auswahl filtern",
     "leaveWarning": "Du hast Änderungen noch nicht übernommen. Einrichtung verlassen und Änderungen verwerfen?",

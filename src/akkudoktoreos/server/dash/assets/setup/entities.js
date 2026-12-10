@@ -8,8 +8,27 @@ const meterNames = {
 };
 
 const resultLimit = 8;
+const powerKeySuffixes = [
+  "-charge-power-w", "-discharge-power-w",
+  "-power-l1-w", "-power-l2-w", "-power-l3-w", "-power-3-phase-sym-w"
+];
 
-function relevantEntities(field, entities, measurementKey) {
+function measurementKind(key, registeredKeys) {
+  if (!registeredKeys.includes(key)) {
+    // The adapter accepts a legacy underscore alias only when it is unambiguous.
+    const aliases = registeredKeys.filter(registered => registered.replaceAll("-", "_") === key);
+    if (aliases.length !== 1) return null;
+    key = aliases[0];
+  }
+  if (key.endsWith("-soc-factor")) return "soc";
+  if (key.endsWith("-temperature-degc")) return "temperature";
+  if (powerKeySuffixes.some(suffix => key.endsWith(suffix))) return "power";
+  if (key.endsWith("-full-charge-completed") || key.endsWith(".cycles_completed")) return "counter";
+  if (key.endsWith(".run_started_at")) return "epoch";
+  return null;
+}
+
+function relevantEntities(field, entities, targetKey) {
   const role = field.key.split(".").pop();
   if (Object.hasOwn(meterNames, role)) {
     const meters = entities.filter(entity => entity.kind === "energy");
@@ -17,17 +36,31 @@ function relevantEntities(field, entities, measurementKey) {
     return meters.sort((left, right) => Number(preferred(right)) - Number(preferred(left)));
   }
   if (role === "device_measurement_entity_ids") {
-    const key = measurementKey.replaceAll("_", "-");
-    if (key.endsWith("-soc-factor")) return entities.filter(entity => entity.kind === "soc");
-    if (key.endsWith("-temperature-degc")) return entities.filter(entity => entity.kind === "temperature");
-    if (key.includes("-power-") && key.endsWith("-w")) return entities.filter(entity => entity.kind === "power");
-    return entities.filter(entity => entity.kind !== "state");
+    const kind = measurementKind(targetKey, field.keys || []);
+    return kind ? entities.filter(entity => entity.kind === kind) : [];
   }
-  if (role === "config_entity_ids") return entities;
+  if (role === "config_entity_ids") {
+    const type = field.targetTypes?.[targetKey];
+    if (type === "integer" || type === "number") {
+      // The adapter writes the raw number, so match explicit physical units.
+      if (/\/(nominal_capacity_wh|consumption_wh)$/.test(targetKey)) {
+        return entities.filter(entity => entity.kind === "energy_wh");
+      }
+      if (type === "number" && targetKey.endsWith("_w")) return entities.filter(entity => entity.kind === "power");
+      if (type === "number" && targetKey.endsWith("_degc")) return entities.filter(entity => entity.kind === "temperature");
+      if (type === "integer" && /^devices\/max_(batteries|inverters|electric_vehicles|home_appliances)$/.test(targetKey)) {
+        return entities.filter(entity => entity.kind === "integer" || entity.kind === "counter");
+      }
+    }
+    if (type === "boolean" || type === "text") return entities.filter(entity => entity.kind === type);
+    return [];
+  }
   return (field.options || []).map(id => ({id, name: id}));
 }
 
-export function entitySearch(field, entities, words, choose, selection, measurementKey = () => "") {
+export function entitySearch(field, entities, words, choose, selection, {
+  measurementKey = () => "", legacySensorIds = []
+} = {}) {
   const group = document.createElement("details");
   group.className = "entity-search";
   const toggle = document.createElement("summary");
@@ -45,7 +78,10 @@ export function entitySearch(field, entities, words, choose, selection, measurem
   function render() {
     const query = search.value.trim().toLocaleLowerCase();
     const selected = new Set(selection());
-    const matches = relevantEntities(field, entities, measurementKey()).filter(({id, name}) =>
+    const legacy = legacySensorIds.length && Object.hasOwn(meterNames, field.key.split(".").pop());
+    const candidates = legacy && query ? legacySensorIds.map(id => ({id, name: id})) :
+      relevantEntities(field, entities, measurementKey());
+    const matches = candidates.filter(({id, name}) =>
       !selected.has(id) && (id + " " + name).toLocaleLowerCase().includes(query)
     );
     list.replaceChildren();
@@ -68,7 +104,7 @@ export function entitySearch(field, entities, words, choose, selection, measurem
       row.append(button);
       list.append(row);
     }
-    hint.textContent = !matches.length ? words.noMatchingEntities :
+    hint.textContent = legacy ? words.legacyEntitySearch : !matches.length ? words.noMatchingEntities :
       matches.length > resultLimit ? words.refineEntitySearch.replace("{count}", matches.length) : "";
   }
   group.ontoggle = () => {

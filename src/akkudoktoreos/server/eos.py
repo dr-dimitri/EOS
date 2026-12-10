@@ -37,6 +37,12 @@ from loguru import logger
 from pydantic import TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError
 
+from akkudoktoreos.adapter.setuphomeassistant import (
+    HomeAssistantSetupInfo,
+    HomeAssistantUnavailable,
+    home_coordinates,
+    setup_entities,
+)
 from akkudoktoreos.config.config import ConfigEOS, SettingsEOS
 from akkudoktoreos.core.cache import CacheFileStore, cache_clear, cache_load, cache_save
 from akkudoktoreos.core.coreabc import (
@@ -568,6 +574,31 @@ def fastapi_health_get():  # type: ignore
 def _config_response() -> JSONResponse:
     """Current configuration with all secrets masked."""
     return JSONResponse(redact(jsonable_encoder(get_config())))
+
+
+@app.get("/v1/adapter/homeassistant/setup", tags=["adapter"])
+def fastapi_homeassistant_setup_get(include_entities: bool = False) -> HomeAssistantSetupInfo:
+    """Report add-on availability and optionally list entity metadata for setup."""
+    return {
+        "available": bool(os.environ.get("SUPERVISOR_TOKEN")),
+        "entities": setup_entities() if include_entities else [],
+    }
+
+
+@app.put("/v1/adapter/homeassistant/location", tags=["adapter"], response_model=ConfigEOS)
+def fastapi_homeassistant_location_put() -> JSONResponse:
+    """Apply the Home Assistant home latitude and longitude to the current EOS configuration."""
+    try:
+        coordinates = home_coordinates()
+    except HomeAssistantUnavailable as exc:
+        raise EOSProblem(
+            status=502,
+            title="Home Assistant location unavailable",
+            detail="Could not read the home coordinates from Home Assistant.",
+            cause=exc,
+        ) from exc
+    get_config().merge_settings_from_dict({"general": coordinates})
+    return _config_response()
 
 
 def _config_value_response(path: str, value: Any) -> JSONResponse:

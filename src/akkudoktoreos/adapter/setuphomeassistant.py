@@ -3,9 +3,10 @@
 import math
 import os
 import re
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 import requests
+from typing_extensions import TypedDict
 
 from akkudoktoreos.adapter.homeassistant import CORE_API, HOMEASSISTANT_ENTITY_ID_PREFIX
 
@@ -26,6 +27,21 @@ _CONFIG_DOMAINS = {
 
 class HomeAssistantUnavailable(Exception):
     """The Supervisor could not supply usable data to the setup assistant."""
+
+
+class SetupEntity(TypedDict):
+    """Public description of a Home Assistant entity for an EOS input."""
+
+    id: str
+    name: str
+    kind: str
+
+
+class HomeAssistantSetupInfo(TypedDict):
+    """Setup capabilities of the Home Assistant installation connected to EOS."""
+
+    available: bool
+    entities: list[SetupEntity]
 
 
 def _core_data(endpoint: Literal["config", "states"]) -> Any:
@@ -69,17 +85,31 @@ def home_coordinates() -> dict[str, float]:
     return coordinates
 
 
+def _integer_attribute(value: object) -> TypeGuard[int | float]:
+    """Check that an HA number helper's numeric bound or step is an integer."""
+    return type(value) is int or (isinstance(value, float) and value.is_integer())
+
+
 def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> str:
     """Classify a scalar by the units EOS actually consumes from the raw state."""
+    domain = entity_id.partition(".")[0]
+    if domain == "counter":
+        return "counter"
+    if domain in {"binary_sensor", "input_boolean", "switch"}:
+        return "boolean"
+    if domain in {"input_select", "input_text", "select", "text"}:
+        return "text"
     unit = attributes.get("unit_of_measurement")
     device_class = attributes.get("device_class")
     if (
-        entity_id.startswith("sensor.")
+        domain == "sensor"
         and unit == "kWh"
         and device_class in (None, "energy")
         and attributes.get("state_class") == "total_increasing"
     ):
         return "energy"
+    if unit == "Wh" and device_class in (None, "energy", "energy_storage"):
+        return "energy_wh"
     if unit == "W" and device_class in (None, "power"):
         return "power"
     if unit in ("°C", "° C") and device_class in (None, "temperature"):
@@ -93,17 +123,57 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
         and words.intersection({"factor", "faktor", "ratio", "fraction"})
     ):
         return "soc"
-    if entity_id.partition(".")[0] in {"number", "input_number", "counter"} or unit:
-        return "number"
+    value = None
     try:
-        if isinstance(state, str) and math.isfinite(float(state)):
-            return "number"
+        if isinstance(state, str) and math.isfinite(parsed := float(state)):
+            value = parsed
     except ValueError:
         pass
+    if domain in {"sensor", "number", "input_number"} and value is not None:
+        # HA timestamp sensors normally return ISO strings, whereas EOS reads
+        # Unix seconds directly, including zero when the appliance is idle.
+        if (
+            device_class in (None, "timestamp")
+            and unit in (None, "", "s")
+            and 0 <= value < 253402300800  # start of year 10000 in Unix seconds
+            and words.intersection({"unix", "epoch", "unixtime", "unixtimestamp", "unixzeit"})
+            and not words.intersection(
+                {"ms", "us", "ns", "milliseconds", "microseconds", "nanoseconds"}
+            )
+        ):
+            return "epoch"
+        if (
+            device_class is None
+            and value >= 0
+            and value.is_integer()
+            and (
+                unit in ("cycles", "counts", "events", "Zyklen")
+                or (
+                    unit in (None, "", "1")
+                    and (
+                        words.intersection({"count", "counter", "anzahl", "zähler", "zaehler"})
+                        or {"cycles", "completed"} <= words
+                        or {"full", "charge", "completed"} <= words
+                    )
+                )
+            )
+        ):
+            return "counter"
+    if domain in {"number", "input_number"}:
+        step = attributes.get("step")
+        if (
+            _integer_attribute(attributes.get("min"))
+            and _integer_attribute(step)
+            and step > 0
+            and (value is None or value.is_integer())
+        ):
+            return "integer"
+    if domain in {"number", "input_number"} or unit or value is not None:
+        return "number"
     return "state"
 
 
-def setup_entities() -> list[dict[str, str]]:
+def setup_entities() -> list[SetupEntity]:
     """Return searchable entity descriptions for input fields, or an empty list offline.
 
     Only identifier, display name and measurement kind leave the server. Current
@@ -115,7 +185,7 @@ def setup_entities() -> list[dict[str, str]]:
         return []
     if not isinstance(states, list):
         return []
-    entities = []
+    entities: list[SetupEntity] = []
     for entry in states:
         if not isinstance(entry, dict):
             continue

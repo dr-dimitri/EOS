@@ -1,19 +1,14 @@
 """Read and edit the configuration exposed by each guided setup step."""
 
-import os
-from typing import Any, Literal
+from typing import Any, Literal, get_args, get_origin
 
 import requests
+from pydantic import BaseModel
 
 from akkudoktoreos.config.config import ConfigEOS
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
 from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
-from akkudoktoreos.server.dash.setuphomeassistant import (
-    HomeAssistantUnavailable,
-    home_coordinates,
-    setup_entities,
-)
 from akkudoktoreos.server.dash.uihints import UI_HINTS
 from akkudoktoreos.server.dash.wizard import (
     WIZARD_STEPS,
@@ -83,7 +78,41 @@ def _request(
         raise SetupError("save_failed" if saving else "unavailable", 502) from error
 
 
-def _field(key: str, details: dict[str, dict]) -> dict[str, Any]:
+def _config_target_type(config: dict[str, Any], path: str) -> str | None:
+    """Find the declared scalar type of an existing writable adapter target."""
+    annotation: Any = ConfigEOS
+    value: Any = config
+    for key in path.strip("/").split("/"):
+        if not key or is_secret_key(key):
+            return None
+        if isinstance(value, dict) and key in value:
+            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                field = annotation.model_fields.get(key)
+                if field is None or field.frozen or field.exclude:
+                    return None
+                annotation = field.annotation
+            elif get_origin(annotation) is dict and len(get_args(annotation)) == 2:
+                annotation = get_args(annotation)[1]
+            else:
+                return None
+            value = value[key]
+        elif isinstance(value, list) and get_origin(annotation) is list and get_args(annotation):
+            try:
+                value = value[int(key)]
+            except (ValueError, IndexError):
+                return None
+            annotation = get_args(annotation)[0]
+        else:
+            return None
+        args = get_args(annotation)
+        if len(args) == 2 and type(None) in args:
+            annotation = next(arg for arg in args if arg is not type(None))
+    if isinstance(annotation, type):
+        return {bool: "boolean", int: "integer", float: "number", str: "text"}.get(annotation)
+    return None
+
+
+def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
     value = config_value(details, key)
     annotation = details[key]["type"]
     hint = UI_HINTS.get(key)
@@ -132,6 +161,14 @@ def _field(key: str, details: dict[str, dict]) -> dict[str, Any]:
         field.update(widget=widget if hint else "list", shape=shape)
         if hint and hint.param_from:
             field["keys"] = config_value(details, hint.param_from) or []
+        if key == "adapter.homeassistant.config_entity_ids":
+            paths = {name.replace(".", "/") for step in WIZARD_STEPS for name in step.config_names}
+            paths.update(value or {})
+            field["targetTypes"] = {
+                path: scalar_type
+                for path in sorted(paths)
+                if (scalar_type := _config_target_type(config, path))
+            }
         if options:
             field["options"] = options
     elif annotation in {
@@ -164,8 +201,25 @@ def _review(details: dict[str, dict]) -> dict[str, list[dict[str, Any]]]:
     return summary
 
 
+def _home_assistant_info(eos_url: str, *, include_entities: bool) -> dict[str, Any]:
+    """Ask the connected EOS server about its own Home Assistant installation."""
+    try:
+        response = requests.get(
+            f"{eos_url}/v1/adapter/homeassistant/setup",
+            params={"include_entities": include_entities},
+            timeout=10,
+        )
+        if response.status_code == 404:
+            return {"legacy": True}
+        response.raise_for_status()
+        info = response.json()
+        return info if isinstance(info, dict) else {}
+    except (requests.RequestException, ValueError):
+        return {}
+
+
 def _snapshot(
-    config: dict[str, Any], step: WizardStep, *, include_entities: bool = True
+    config: dict[str, Any], step: WizardStep, eos_url: str, *, include_metadata: bool = True
 ) -> dict[str, Any]:
     # create_config_details uses a display placeholder for absent fields. Never
     # offer that placeholder as an editable value after an incomplete response.
@@ -185,12 +239,19 @@ def _snapshot(
         "steps": [
             {"id": item.id, "pending": bool(step_todo(item, details))} for item in WIZARD_STEPS
         ],
-        "fields": [_field(name, details) for name in names],
+        "fields": [_field(name, details, config) for name in names],
     }
-    if step.id == "location":
-        state["canImportHomeLocation"] = bool(os.environ.get("SUPERVISOR_TOKEN"))
-    if step.id == "homeassistant" and include_entities:
-        state["entities"] = setup_entities()
+    if include_metadata and step.id in {"location", "homeassistant"}:
+        info = _home_assistant_info(eos_url, include_entities=step.id == "homeassistant")
+        if step.id == "location":
+            state["canImportHomeLocation"] = info.get("available") is True
+        else:
+            state["entities"] = info.get("entities", [])
+            if info.get("legacy"):
+                # Older EOS servers expose IDs without units or device classes.
+                # Keep the original meter lookup available as an explicit ID search.
+                ids = config_value(details, "adapter.homeassistant.homeassistant_entity_ids") or []
+                state["legacySensorIds"] = [id_ for id_ in ids if id_.startswith("sensor.")]
     if step.id == "finish":
         state["summary"] = _review(details)
     return state
@@ -201,8 +262,9 @@ def setup_state(eos_host: str, eos_port: str | int, step: str = "start") -> dict
     current = wizard_step(step)
     if current.id != step:
         raise SetupError("invalid", 400)
-    config = _request("GET", f"http://{eos_host}:{eos_port}/v1/config")
-    return _snapshot(config, current)
+    eos_url = f"http://{eos_host}:{eos_port}"
+    config = _request("GET", f"{eos_url}/v1/config")
+    return _snapshot(config, current, eos_url)
 
 
 def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> dict[str, Any]:
@@ -219,20 +281,20 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
     step = wizard_step(data.get("step"))
     if step.id != data.get("step"):
         raise SetupError("invalid", 400)
-    url = f"http://{eos_host}:{eos_port}/v1/config"
+    eos_url = f"http://{eos_host}:{eos_port}"
+    url = f"{eos_url}/v1/config"
     if data.get("action") == "import_home_location" and step.id == "location":
         try:
-            coordinates = home_coordinates()
-        except HomeAssistantUnavailable as error:
+            config = _request("PUT", f"{eos_url}/v1/adapter/homeassistant/location")
+        except SetupError as error:
             raise SetupError("location_unavailable", 502) from error
-        # Submit both coordinates together so an incomplete location is never applied.
-        return _snapshot(_request("PUT", url, value={"general": coordinates}), step)
+        return _snapshot(config, step, eos_url)
     if data.get("action") == "save" and step.id == "finish":
-        return _snapshot(_request("PUT", f"{url}/file", saving=True), step)
+        return _snapshot(_request("PUT", f"{url}/file", saving=True), step, eos_url)
     key = data.get("key")
     if data.get("action") != "update" or not isinstance(key, str) or "value" not in data:
         raise SetupError("invalid", 400)
-    state = _snapshot(_request("GET", url), step, include_entities=False)
+    state = _snapshot(_request("GET", url), step, eos_url, include_metadata=False)
     field = next((field for field in state["fields"] if field["key"] == key), None)
     if not field or field["readonly"]:
         raise SetupError("invalid", 400)
@@ -240,4 +302,4 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
     if field["secret"] and is_masked(key.rsplit(".", 1)[-1], value):
         return state
     config = _request("PUT", f"{url}/{key.replace('.', '/')}", value=value)
-    return _snapshot(config, step)
+    return _snapshot(config, step, eos_url)

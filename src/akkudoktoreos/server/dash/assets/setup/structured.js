@@ -125,7 +125,7 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
           entityInput.value = id;
           row.data = id;
           emit();
-        }, () => [row.data], () => row.key);
+        }, () => [row.data], {measurementKey: () => row.key});
         group.append(picker);
       } else {
         for (const [label, path, type] of columns) {

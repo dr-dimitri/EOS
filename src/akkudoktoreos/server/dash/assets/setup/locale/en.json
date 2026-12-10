@@ -36,6 +36,7 @@
     "searchEntities": "Find a matching entity",
     "searchEntityName": "Name or entity ID",
     "noMatchingEntities": "No matching suggestions. You can enter the entity ID directly.",
+    "legacyEntitySearch": "Search by sensor ID. This EOS server omits units. Check that the meter reports kWh.",
     "refineEntitySearch": "{count} matches. Refine the search to find more entities.",
     "searchOptions": "Filter choices",
     "leaveWarning": "You have changes waiting to be applied. Leave setup and discard them?",

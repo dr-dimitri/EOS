@@ -24,19 +24,61 @@ def api(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> Mock:
     """Replace the EOS REST API with an in-memory response."""
     request = Mock(return_value=Mock(status_code=200, json=Mock(return_value=config)))
     monkeypatch.setattr(guidedsetup.requests, "request", request)
+    monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(json=lambda: {})))
     return request
 
 
 class TestGuidedSetup:
     """Guided setup snapshots and authorized writes."""
 
-    @pytest.mark.parametrize("token", ["", "supervisor-test-token"])
-    def test_location_import_availability(
-        self, api: Mock, monkeypatch: pytest.MonkeyPatch, token: str
+    def test_config_mapping_only_exposes_existing_scalar_types(
+        self, config: dict[str, Any], api: Mock
     ) -> None:
-        """Only advertise the one-click import when the Supervisor API is accessible."""
-        monkeypatch.setenv("SUPERVISOR_TOKEN", token)
-        assert setup_state("eos", 8503, "location")["canImportHomeLocation"] is bool(token)
+        """Resolve a live device path while keeping secrets and read-only fields out."""
+        capacity = "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh"
+        config["devices"]["batteries"] = {
+            "bat1": {"profile_adjustment": {"nominal_capacity_wh": None}}
+        }
+        config["pvforecast"]["solcast"]["api_key"] = "private-api-key"
+        paths = [
+            capacity,
+            "server/verbose",
+            "general/timezone_override",
+            "general/timezone",
+            "pvforecast/solcast/api_key",
+            "devices/batteries/missing/profile_adjustment/nominal_capacity_wh",
+            "devices/batteries",
+        ]
+        config["adapter"]["homeassistant"]["config_entity_ids"] = dict.fromkeys(
+            paths, "sensor.manual"
+        )
+        state = setup_state("eos", 8503, "homeassistant")
+        field = next(
+            field for field in state["fields"] if field["key"].endswith(".config_entity_ids")
+        )
+        assert field["kind"] == "json"
+        types = field["targetTypes"]
+        assert types[capacity] == "integer"
+        assert types["server/verbose"] == "boolean"
+        assert types["general/timezone_override"] == "text"
+        assert types["general/latitude"] == "number"
+        assert all(path not in types for path in paths[3:])
+        assert "private-api-key" not in json.dumps(state)
+
+    @pytest.mark.parametrize("available", [False, True])
+    def test_location_import_availability(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch, available: bool
+    ) -> None:
+        """Use the connected EOS server's add-on capability, even for an independent dashboard."""
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "" if available else "dashboard-only-token")
+        metadata = Mock(return_value=Mock(json=lambda: {"available": available}))
+        monkeypatch.setattr(guidedsetup.requests, "get", metadata)
+        assert setup_state("remote-eos", 8503, "location")["canImportHomeLocation"] is available
+        metadata.assert_called_once_with(
+            "http://remote-eos:8503/v1/adapter/homeassistant/setup",
+            params={"include_entities": False},
+            timeout=10,
+        )
 
     def test_home_location_uses_one_sparse_update(
         self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
@@ -44,32 +86,55 @@ class TestGuidedSetup:
         """Write both Supervisor coordinates together, retaining unrelated settings."""
         from fastapi.testclient import TestClient
 
-        from akkudoktoreos.server.eos import app
+        from akkudoktoreos.server import eos
 
         coordinates = {"latitude": -33.869, "longitude": 151.209}
-        monkeypatch.setattr(guidedsetup, "home_coordinates", lambda: coordinates)
+        monkeypatch.setattr(eos, "home_coordinates", lambda: coordinates)
         config_eos.merge_settings_from_dict({"general": {"timezone_override": "Europe/Berlin"}})
-        request = Mock(wraps=TestClient(app).request)
+        client = TestClient(eos.app)
+        request = Mock(wraps=client.request)
         monkeypatch.setattr(guidedsetup.requests, "request", request)
+        monkeypatch.setattr(guidedsetup.requests, "get", client.get)
         state = setup_action("eos", 8503, {"action": "import_home_location", "step": "location"})
         request.assert_called_once_with(
-            "PUT", "http://eos:8503/v1/config", json={"general": coordinates}, timeout=10
+            "PUT", "http://eos:8503/v1/adapter/homeassistant/location", json=None, timeout=10
         )
         values = {field["key"]: field["value"] for field in state["fields"]}
         assert values["general.latitude"] == coordinates["latitude"]
         assert values["general.longitude"] == coordinates["longitude"]
         assert values["general.timezone_override"] == "Europe/Berlin"
 
+    def test_older_eos_offers_sensor_ids_for_manual_lookup(
+        self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Preserve ID lookup when the connected EOS predates typed HA metadata."""
+        config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = ["sensor.meter", "light.porch"]
+        monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
+        state = setup_state("older-eos", 8503, "homeassistant")
+        assert state["legacySensorIds"] == ["sensor.meter"]
+        assert state["entities"] == []
+        assert not setup_state("older-eos", 8503, "location")["canImportHomeLocation"]
+
     def test_unavailable_home_location_keeps_previous_settings(
-        self, api: Mock, monkeypatch: pytest.MonkeyPatch
+        self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A missing or invalid Supervisor response never triggers an EOS write."""
-        monkeypatch.setattr(
-            guidedsetup, "home_coordinates", Mock(side_effect=guidedsetup.HomeAssistantUnavailable)
-        )
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server import eos
+
+        original = (config_eos.general.latitude, config_eos.general.longitude)
+        monkeypatch.setattr(eos, "home_coordinates", Mock(side_effect=eos.HomeAssistantUnavailable))
+        client = TestClient(eos.app)
+        failure = client.put("/v1/adapter/homeassistant/location")
+        assert failure.status_code == 502
+        assert failure.json()["title"] == "Home Assistant location unavailable"
+        response = requests.Response()
+        response.status_code = failure.status_code
+        monkeypatch.setattr(guidedsetup.requests, "request", Mock(return_value=response))
         with pytest.raises(SetupError, match="location_unavailable"):
             setup_action("eos", 8503, {"action": "import_home_location", "step": "location"})
-        api.assert_not_called()
+        assert (config_eos.general.latitude, config_eos.general.longitude) == original
 
     def test_selected_provider_and_secret(self, config: dict[str, Any], api: Mock) -> None:
         """Only show the selected provider's fields and conceal stored credentials."""

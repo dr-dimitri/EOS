@@ -284,7 +284,7 @@ function fieldForm(field) {
     const picker = entitySearch(field, state.entities || [], catalog.ui, id => {
       control.value = [...new Set([...selection(), id])].join("\n");
       edit(control.value);
-    }, selection);
+    }, selection, {legacySensorIds: state.legacySensorIds});
     form.append(picker);
   }
   if (!field.readonly) {

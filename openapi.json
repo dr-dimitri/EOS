@@ -1265,6 +1265,72 @@
         }
       }
     },
+    "/v1/adapter/homeassistant/setup": {
+      "get": {
+        "tags": [
+          "adapter"
+        ],
+        "summary": "Fastapi Homeassistant Setup Get",
+        "description": "Report add-on availability and optionally list entity metadata for setup.",
+        "operationId": "fastapi_homeassistant_setup_get_v1_adapter_homeassistant_setup_get",
+        "parameters": [
+          {
+            "name": "include_entities",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Entities"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeAssistantSetupInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/adapter/homeassistant/location": {
+      "put": {
+        "tags": [
+          "adapter"
+        ],
+        "summary": "Fastapi Homeassistant Location Put",
+        "description": "Apply the Home Assistant home latitude and longitude to the current EOS configuration.",
+        "operationId": "fastapi_homeassistant_location_put_v1_adapter_homeassistant_location_put",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigEOS"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/config/reset": {
       "post": {
         "tags": [
@@ -12257,6 +12323,28 @@
         "title": "HomeAssistantAdapterCommonSettings",
         "description": "Common settings for the home assistant adapter."
       },
+      "HomeAssistantSetupInfo": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/SetupEntity"
+            },
+            "type": "array",
+            "title": "Entities"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "entities"
+        ],
+        "title": "HomeAssistantSetupInfo",
+        "description": "Setup capabilities of the Home Assistant installation connected to EOS."
+      },
       "HourlyAppliance-Input": {
         "properties": {
           "device_id": {
@@ -18704,6 +18792,30 @@
         "type": "object",
         "title": "SettingsEOS",
         "description": "Settings for all EOS.\n\nOnly used to update the configuration with specific settings."
+      },
+      "SetupEntity": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "SetupEntity",
+        "description": "Public description of a Home Assistant entity for an EOS input."
       },
       "StorageControlLimits": {
         "properties": {

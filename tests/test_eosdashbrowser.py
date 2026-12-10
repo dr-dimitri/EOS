@@ -333,7 +333,26 @@ class TestEOSdashInBrowser:
                     "kind": "json",
                     "widget": "map",
                     "value": {"battery_soc_factor": "sensor.legacy_soc"},
-                    "keys": ["battery-soc-factor", "battery-power-l1-w"],
+                    "keys": [
+                        "battery-soc-factor",
+                        "battery-power-l1-w",
+                        "battery-full-charge-completed",
+                        "dishwasher.cycles_completed",
+                        "dishwasher.run_started_at",
+                        "my_custom_measurement",
+                    ],
+                },
+                {
+                    "key": prefix + "config_entity_ids",
+                    "kind": "json",
+                    "widget": "map",
+                    "value": {"server/verbose": "sensor.manual"},
+                    "targetTypes": {
+                        "server/verbose": "boolean",
+                        "devices/max_batteries": "integer",
+                        "prediction/hours": "integer",
+                        "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh": "integer",
+                    },
                 },
                 {
                     "key": prefix + "solution_entity_ids",
@@ -350,6 +369,10 @@ class TestEOSdashInBrowser:
                 {"id": "sensor.z1", "name": "Netzbezug Haus", "kind": "energy"},
                 {"id": "sensor.z2", "name": "Batterieleistung", "kind": "power"},
                 {"id": "sensor.z3", "name": "Ladezustand", "kind": "soc"},
+                {"id": "counter.z4", "name": "Zyklen", "kind": "counter"},
+                {"id": "sensor.z5", "name": "Startzeit", "kind": "epoch"},
+                {"id": "input_boolean.z6", "name": "Debug", "kind": "boolean"},
+                {"id": "sensor.z7", "name": "Kapazität", "kind": "energy_wh"},
             ],
         }
         with chromium.new_page(locale="de-DE") as page:
@@ -391,8 +414,43 @@ class TestEOSdashInBrowser:
             mapping.locator("summary").click()
             mapping.get_by_role("button", name="Batterieleistung sensor.z2").click()
             expect(mapping.get_by_label("Entitäts-ID", exact=True)).to_have_value("sensor.z2")
+            for key, matching_name in (
+                ("battery-full-charge-completed", "Zyklen"),
+                ("dishwasher.cycles_completed", "Zyklen"),
+                ("dishwasher.run_started_at", "Startzeit"),
+            ):
+                mapping.get_by_label("EOS-Schlüssel").fill(key)
+                mapping.locator("summary").click()
+                expect(mapping.locator("li button")).to_have_count(1)
+                expect(mapping.locator("li button")).to_contain_text(matching_name)
+            for key in ("", "unregistered-soc-factor", "my_custom_measurement"):
+                mapping.get_by_label("EOS-Schlüssel").fill(key)
+                mapping.locator("summary").click()
+                expect(mapping.locator("li button")).to_have_count(0)
+            mapping.get_by_label("Entitäts-ID", exact=True).fill("sensor.manual_measurement")
+            with page.expect_request(lambda request: request.method == "POST") as submitted:
+                mapping.locator("..").get_by_role("button", name="Änderung übernehmen").click()
+            assert submitted.value.post_data_json["value"] == {
+                "my_custom_measurement": "sensor.manual_measurement"
+            }
             outputs = page.locator("form").filter(
                 has=page.get_by_label("Entitäten für Planungsergebnisse")
             )
             outputs.locator("summary").click()
             expect(outputs.locator("li button")).to_have_text("sensor.eos_future_solution")
+            setting = page.locator('[id="field-adapter.homeassistant.config_entity_ids"]')
+            setting.locator("summary").click()
+            expect(setting.locator("li button")).to_have_text("Debuginput_boolean.z6")
+            setting.get_by_label("EOS-Schlüssel").fill("devices/max_batteries")
+            setting.locator("summary").click()
+            expect(setting.locator("li button")).to_have_text("Zyklencounter.z4")
+            setting.get_by_label("EOS-Schlüssel").fill(
+                "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh"
+            )
+            setting.locator("summary").click()
+            expect(setting.locator("li button")).to_have_text("Kapazitätsensor.z7")
+            for path in ("prediction/hours", "custom/path"):
+                setting.get_by_label("EOS-Schlüssel").fill(path)
+                setting.locator("summary").click()
+                expect(setting.locator("li button")).to_have_count(0)
+            expect(setting.get_by_label("Entitäts-ID", exact=True)).to_have_value("sensor.manual")

@@ -220,6 +220,56 @@ Note:
 
 ---
 
+## PUT /v1/adapter/homeassistant/location
+
+<!-- pyml disable line-length -->
+**Links**: [local](http://localhost:8503/docs#/default/fastapi_homeassistant_location_put_v1_adapter_homeassistant_location_put), [eos](https://petstore3.swagger.io/?url=https://raw.githubusercontent.com/Akkudoktor-EOS/EOS/refs/heads/main/openapi.json#/default/fastapi_homeassistant_location_put_v1_adapter_homeassistant_location_put)
+<!-- pyml enable line-length -->
+
+Fastapi Homeassistant Location Put
+
+<!-- pyml disable line-length -->
+```python
+"""
+Apply the Home Assistant home latitude and longitude to the current EOS configuration.
+"""
+```
+<!-- pyml enable line-length -->
+
+**Responses**:
+
+- **200**: Successful Response
+
+---
+
+## GET /v1/adapter/homeassistant/setup
+
+<!-- pyml disable line-length -->
+**Links**: [local](http://localhost:8503/docs#/default/fastapi_homeassistant_setup_get_v1_adapter_homeassistant_setup_get), [eos](https://petstore3.swagger.io/?url=https://raw.githubusercontent.com/Akkudoktor-EOS/EOS/refs/heads/main/openapi.json#/default/fastapi_homeassistant_setup_get_v1_adapter_homeassistant_setup_get)
+<!-- pyml enable line-length -->
+
+Fastapi Homeassistant Setup Get
+
+<!-- pyml disable line-length -->
+```python
+"""
+Report add-on availability and optionally list entity metadata for setup.
+"""
+```
+<!-- pyml enable line-length -->
+
+**Parameters**:
+
+- `include_entities` (query, optional): No description provided.
+
+**Responses**:
+
+- **200**: Successful Response
+
+- **422**: Validation Error
+
+---
+
 ## GET /v1/admin/cache
 
 <!-- pyml disable line-length -->

@@ -7,8 +7,9 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from akkudoktoreos.adapter import setuphomeassistant
 from akkudoktoreos.config.config import ConfigEOS
-from akkudoktoreos.server.dash import guidedsetup, setuphomeassistant
+from akkudoktoreos.server.dash import guidedsetup
 
 
 @pytest.fixture
@@ -75,19 +76,61 @@ class TestHomeCoordinates:
 class TestSetupEntities:
     """The picker uses only descriptive metadata matching the adapter's expected units."""
 
+    @pytest.mark.parametrize(
+        ("entity_id", "state", "attributes", "kind"),
+        [
+            ("counter.dishwasher", "unavailable", {}, "counter"),
+            ("sensor.cycles_completed", "12", {}, "counter"),
+            ("input_number.battery_full_charge_completed", "4.0", {}, "counter"),
+            ("sensor.programs", "0", {"unit_of_measurement": "cycles"}, "counter"),
+            ("sensor.dishwasher", "3", {"friendly_name": "Zähler Spülmaschine"}, "counter"),
+            ("sensor.cycle_counter", "1.5", {}, "number"),
+            ("sensor.energy_counter", "7", {"unit_of_measurement": "kWh"}, "number"),
+            ("sensor.counter", "17", {"device_class": "humidity"}, "number"),
+            ("sensor.unknown_count", "unavailable", {}, "state"),
+            ("sensor.temperature", "18", {}, "number"),
+            ("sensor.dishwasher_start_unix", "1796944500", {}, "epoch"),
+            ("input_number.run_epoch", "0", {"unit_of_measurement": "s"}, "epoch"),
+            ("sensor.start", "1796944500.25", {"friendly_name": "Start (Unixzeit)"}, "epoch"),
+            ("sensor.elapsed", "1800", {"unit_of_measurement": "s"}, "number"),
+            ("sensor.epoch_ms", "0", {}, "number"),
+            ("sensor.epoch", "1796944500000", {}, "number"),
+            ("sensor.epoch", "1", {"unit_of_measurement": "ms"}, "number"),
+            ("sensor.unix", "1", {"device_class": "duration"}, "number"),
+            ("sensor.unix", "nan", {}, "state"),
+            ("sensor.unix", "2026-12-10T12:15:00Z", {"device_class": "timestamp"}, "state"),
+        ],
+    )
+    def test_completion_and_start_measurements(
+        self, supervisor: Mock, entity_id: str, state: str, attributes: dict[str, str], kind: str
+    ) -> None:
+        """Offer completion counters and Unix seconds only with compatible measurement semantics."""
+        supervisor.return_value.json.return_value = [
+            {"entity_id": entity_id, "state": state, "attributes": attributes}
+        ]
+        assert setuphomeassistant.setup_entities() == [
+            {"id": entity_id, "name": attributes.get("friendly_name", entity_id), "kind": kind}
+        ]
+
     def test_semantics_and_private_attributes(self, supervisor: Mock) -> None:
         """Keep precise units, skip EOS outputs and avoid exposing raw states or attributes."""
         states = [
             ("sensor.meter", "kWh", "energy", "total_increasing", "energy"),
             ("sensor.interval", "kWh", "energy", "measurement", "number"),
-            ("sensor.wh", "Wh", "energy", "total_increasing", "number"),
+            ("sensor.wh", "Wh", "energy", "total_increasing", "energy_wh"),
+            ("sensor.capacity", "Wh", "energy_storage", "measurement", "energy_wh"),
             ("sensor.solar_power", "W", "power", "measurement", "power"),
             ("sensor.solar_kw", "kW", "power", "measurement", "number"),
             ("sensor.temp", "°C", "temperature", "measurement", "temperature"),
             ("sensor.battery_soc_factor", None, None, "measurement", "soc"),
             ("sensor.battery_soc_percent", "%", "battery", "measurement", "number"),
             ("sensor.battery_soc_factor_percent", "%", "battery", "measurement", "number"),
-            ("input_boolean.charge_allowed", None, None, None, "state"),
+            ("input_boolean.charge_allowed", None, None, None, "boolean"),
+            ("binary_sensor.connected", None, None, None, "boolean"),
+            ("switch.charger", None, None, None, "boolean"),
+            ("input_select.mode", None, None, None, "text"),
+            ("input_text.label", None, None, None, "text"),
+            ("sensor.unknown", None, None, None, "state"),
         ]
         payload = [
             {
@@ -113,6 +156,31 @@ class TestSetupEntities:
         assert all(entry["name"] == entry["id"] + " label" for entry in entities)
         assert "sensitive" not in json.dumps(entities)
 
+    @pytest.mark.parametrize(
+        ("minimum", "step", "value", "kind"),
+        [
+            (0, 1, "7", "integer"),
+            (1.0, 2.0, "unknown", "integer"),
+            (-1, 0.1, "1", "number"),
+            (0.5, 1, "1.5", "number"),
+            (0, 1, "0.5", "number"),
+            (0, False, "1", "number"),
+            (None, 1, "1", "number"),
+        ],
+    )
+    def test_integer_helper(
+        self, supervisor: Mock, minimum: object, step: object, value: str, kind: str
+    ) -> None:
+        """Only number helpers with an integer range and step imply integer input."""
+        supervisor.return_value.json.return_value = [
+            {
+                "entity_id": "input_number.devices",
+                "state": value,
+                "attributes": {"min": minimum, "step": step},
+            }
+        ]
+        assert setuphomeassistant.setup_entities()[0]["kind"] == kind
+
     def test_unavailable_supervisor(self, supervisor: Mock) -> None:
         """Allow manual input even when the states endpoint fails."""
         supervisor.side_effect = requests.Timeout()
@@ -127,12 +195,19 @@ class TestSetupEntities:
         self, supervisor: Mock, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Request one catalog per HA step and keep stored values and EOS-only outputs."""
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server.eos import app
+
         config = config_eos.model_dump(mode="json")
         ha = config["adapter"]["homeassistant"]
         ha["homeassistant_entity_ids"] = ["camera.garden"]
         ha["load_emr_entity_ids"] = ["sensor.stored_manual_id"]
         ha["eos_solution_entity_ids"] = ["sensor.eos_solution"]
         monkeypatch.setattr(guidedsetup, "_request", lambda *args, **kwargs: config)
+        # Send only the dashboard requests to EOS. The EOS process contacts the
+        # Supervisor through the HTTP mock with its own add-on credentials.
+        monkeypatch.setattr(guidedsetup, "requests", Mock(get=TestClient(app).get))
         supervisor.reset_mock()
         supervisor.return_value.json.return_value = [
             {"entity_id": "sensor.power", "attributes": {"unit_of_measurement": "W"}}
