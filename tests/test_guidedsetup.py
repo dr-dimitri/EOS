@@ -127,7 +127,7 @@ class TestGuidedSetup:
     ) -> None:
         """Use the connected EOS server's add-on capability, even for an independent dashboard."""
         monkeypatch.setenv("SUPERVISOR_TOKEN", "" if available else "dashboard-only-token")
-        metadata = Mock(return_value=Mock(json=lambda: {"available": available}))
+        metadata = Mock(return_value=Mock(json=lambda: {"available": available, "entities": []}))
         monkeypatch.setattr(guidedsetup.requests, "get", metadata)
         assert setup_state("remote-eos", 8503, "location")["canImportHomeLocation"] is available
         metadata.assert_called_once_with(
@@ -135,6 +135,21 @@ class TestGuidedSetup:
             params={"include_entities": False},
             timeout=10,
         )
+
+    @pytest.mark.parametrize("entities", [{}, [None], [{"id": "sensor.partial"}]])
+    def test_invalid_remote_catalog_keeps_manual_input(
+        self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch, entities: Any
+    ) -> None:
+        """A malformed EOS metadata response leaves the existing entity IDs editable."""
+        key = "load_emr_entity_ids"
+        config["adapter"]["homeassistant"][key] = ["sensor.my_meter"]
+        response = Mock(json=lambda: {"available": True, "entities": entities})
+        monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=response))
+        state = setup_state("remote-eos", 8503, "homeassistant")
+        assert state["entities"] == []
+        field = next(field for field in state["fields"] if field["key"].endswith("." + key))
+        assert field["value"] == ["sensor.my_meter"]
+        assert not field["readonly"]
 
     def test_home_location_uses_one_sparse_update(
         self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch

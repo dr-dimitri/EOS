@@ -3,8 +3,9 @@
 from typing import Any, Literal, get_args, get_origin
 
 import requests
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
+from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupInfo
 from akkudoktoreos.config.config import ConfigEOS
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
@@ -19,6 +20,8 @@ from akkudoktoreos.server.dash.wizard import (
     wizard_step,
 )
 from akkudoktoreos.server.rest.secrets import is_masked, is_secret_key
+
+_HOME_ASSISTANT_INFO = TypeAdapter(HomeAssistantSetupInfo)
 
 # Only these settings may be repeated on the final review screen. Detailed
 # configuration, especially connection settings, stays on its own step.
@@ -258,8 +261,7 @@ def _home_assistant_info(eos_url: str, *, include_entities: bool) -> dict[str, A
         if response.status_code == 404:
             return {"legacy": True}
         response.raise_for_status()
-        info = response.json()
-        return info if isinstance(info, dict) else {}
+        return dict(_HOME_ASSISTANT_INFO.validate_python(response.json(), strict=True))
     except (requests.RequestException, ValueError):
         return {}
 
