@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc8
+
+### Added
+
+- Guided setup can use the home coordinates from Home Assistant. You can also enter or
+  edit the latitude and longitude yourself.
+- Home Assistant entity suggestions in guided setup are searchable and filtered for each
+  setting. You can still enter an entity ID manually.
+
 ## 0.4.0rc7
 
 ### Added
