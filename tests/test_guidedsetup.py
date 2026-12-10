@@ -31,6 +31,29 @@ def api(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> Mock:
 class TestGuidedSetup:
     """Guided setup snapshots and authorized writes."""
 
+    @pytest.mark.parametrize(
+        ("rows", "expected"),
+        [
+            ([None], {}),
+            (
+                {"server/verbose": "input_boolean.debug", "invalid": []},
+                {"server/verbose": "input_boolean.debug"},
+            ),
+        ],
+    )
+    def test_incomplete_remote_mapping_rows(
+        self, api: Mock, config: dict[str, Any], rows: Any, expected: dict[str, str]
+    ) -> None:
+        """Read a foreign configuration without losing usable mappings or applying an edit."""
+        config["adapter"]["homeassistant"]["config_entity_ids"] = rows
+        state = setup_state("eos", 8503, "homeassistant")
+        field = next(
+            field for field in state["fields"] if field["key"].endswith(".config_entity_ids")
+        )
+        assert field["value"] == expected
+        assert not field["readonly"]
+        assert api.call_count == 1 and api.call_args.args[0] == "GET"
+
     def test_config_mapping_only_exposes_existing_scalar_types(
         self, config: dict[str, Any], api: Mock
     ) -> None:

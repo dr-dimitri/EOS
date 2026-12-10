@@ -182,6 +182,18 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
     annotation = details[key]["type"]
     hint = UI_HINTS.get(key)
     widget: str = hint.form if hint else "text"
+    if widget == "map" and key.startswith("adapter.homeassistant.") and value is not None:
+        # A foreign EOS server may supply malformed rows. Preserve its usable
+        # mappings and let the user edit them through the regular map control.
+        value = (
+            {
+                path: entity
+                for path, entity in value.items()
+                if isinstance(path, str) and isinstance(entity, str)
+            }
+            if isinstance(value, dict)
+            else {}
+        )
     secret = is_secret_key(key.rsplit(".", 1)[-1])
     nullable = "Optional[" in annotation or "None" in annotation
     field: dict[str, Any] = {

@@ -34,21 +34,22 @@ function relevantEntities(field, entities, targetKey) {
     return kind ? entities.filter(entity => entity.kind === kind) : [];
   }
   if (role === "config_entity_ids") {
-    const type = field.targetTypes?.[targetKey];
+    const path = targetKey.replace(/^\/+|\/+$/g, "");
+    const type = field.targetTypes?.[path];
     if (type === "integer" || type === "number") {
       // The adapter writes the raw number, so match explicit physical units.
-      if (/\/(nominal_capacity_wh|consumption_wh)$/.test(targetKey)) {
+      if (/\/(nominal_capacity_wh|consumption_wh)$/.test(path)) {
         return entities.filter(entity => entity.kind === "positive_integer_wh" ||
           (type === "number" && entity.kind === "energy_wh"));
       }
-      if (type === "number" && targetKey.endsWith("_w")) {
+      if (type === "number" && path.endsWith("_w")) {
         return entities.filter(entity => entity.kind === "positive_power");
       }
-      if (type === "number" && targetKey.endsWith("_degc")) {
+      if (type === "number" && path.endsWith("_degc")) {
         return entities.filter(entity => entity.kind === "temperature");
       }
       const deviceLimit = /^devices\/max_(batteries|inverters|electric_vehicles|home_appliances)$/;
-      if (type === "integer" && deviceLimit.test(targetKey)) {
+      if (type === "integer" && deviceLimit.test(path)) {
         return entities.filter(entity => entity.kind === "integer" || entity.kind === "counter");
       }
     }

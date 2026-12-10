@@ -466,9 +466,12 @@ class TestEOSdashInBrowser:
             )
             setting.locator("summary").click()
             expect(setting.locator("li button")).to_have_text("Kapazitätsensor.z7")
-            setting.get_by_label("EOS-Schlüssel").fill("devices/grid_connection/import_limit_w")
+            setting.get_by_label("EOS-Schlüssel").fill("/devices/grid_connection/import_limit_w/")
             setting.locator("summary").click()
             expect(setting.locator("li button")).to_have_text("Leistungsgrenzesensor.z9")
+            expect(setting.get_by_label("EOS-Schlüssel")).to_have_value(
+                "/devices/grid_connection/import_limit_w/"
+            )
             for path in ("prediction/hours", "custom/path"):
                 setting.get_by_label("EOS-Schlüssel").fill(path)
                 setting.locator("summary").click()
