@@ -1,4 +1,5 @@
 import { structuredEditor } from "./structured.js";
+import { entitySearch } from "./entities.js";
 
 const byId = (id) => document.getElementById(id);
 const drafts = new Map();
@@ -193,7 +194,7 @@ function fieldForm(field) {
   let control;
   let structured;
   if (!field.readonly && field.kind === "json" && !freeList) {
-    structured = structuredEditor(field, draft?.value, catalog, edit);
+    structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || []);
     control = structured?.control;
   }
   if (structured) {
@@ -278,21 +279,13 @@ function fieldForm(field) {
   if (control.tagName === "TEXTAREA") {
     form.append(el("p", ui(!freeList && field.kind === "json" ? "jsonHint" : "listHint"), "hint"));
   }
-  if (freeList && field.options?.length && !field.readonly) {
-    const suggestions = el("select");
-    suggestions.setAttribute("aria-label", ui("addSuggestion"));
-    suggestions.add(option("", ui("addSuggestion")));
-    for (const name of field.options) suggestions.add(option(name, name));
-    suggestions.onchange = () => {
-      const name = suggestions.value;
-      suggestions.value = "";
-      const entries = control.value.split("\n").map((line) => line.trim()).filter(Boolean);
-      if (name && !entries.includes(name)) {
-        control.value = [...entries, name].join("\n");
-        edit(control.value);
-      }
-    };
-    form.append(suggestions);
+  if (freeList && field.key.startsWith("adapter.homeassistant.") && !field.readonly) {
+    const selection = () => control.value.split("\n").map(line => line.trim()).filter(Boolean);
+    const picker = entitySearch(field, state.entities || [], catalog.ui, id => {
+      control.value = [...new Set([...selection(), id])].join("\n");
+      edit(control.value);
+    }, selection);
+    form.append(picker);
   }
   if (!field.readonly) {
     feedback.id = "feedback-" + field.key;
@@ -333,20 +326,25 @@ async function submit(body) {
   if (busy) return;
   lock(true);
   notice(ui("loading"));
+  const importing = body.action === "import_home_location";
   try {
     state = await json("./action", body);
     if (body.key) drafts.delete(body.key);
+    if (importing) {
+      drafts.delete("general.latitude");
+      drafts.delete("general.longitude");
+    }
     render();
     const feedback = document.getElementById("feedback-" + body.key);
     if (body.key && feedback) feedback.textContent = ui("applied");
-    else notice(ui(body.action === "save" ? "saved" : "applied"));
+    else notice(ui(importing ? "locationImported" : body.action === "save" ? "saved" : "applied"));
   } catch {
     const feedback = document.getElementById("feedback-" + body.key);
     if (body.key && feedback) {
       notice();
       feedback.classList.add("error");
       feedback.textContent = ui("updateError");
-    } else notice(ui(body.action === "save" ? "saveError" : "updateError"), null, true);
+    } else notice(ui(importing ? "locationError" : body.action === "save" ? "saveError" : "updateError"), null, true);
   } finally {
     lock(false);
   }
@@ -416,6 +414,14 @@ function render() {
   progress.setAttribute("aria-label", ui("progress"));
   const screen = byId("step");
   screen.replaceChildren(el("h1", step.title), el("p", step.description, "description"));
+  if (state.step === "location" && state.canImportHomeLocation) {
+    screen.append(button(ui("importLocation"), () => {
+      const hasDraft = drafts.has("general.latitude") || drafts.has("general.longitude");
+      if (!hasDraft || window.confirm(ui("replaceCoordinateDrafts"))) {
+        submit({action: "import_home_location", step: "location"});
+      }
+    }));
+  }
   if (state.steps[index].pending && step.hint) screen.append(el("p", step.hint, "hint"));
   for (const field of state.fields) screen.append(fieldForm(field));
   if (state.step === "finish") screen.append(review());

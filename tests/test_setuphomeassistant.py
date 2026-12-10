@@ -1,0 +1,162 @@
+"""Home Assistant metadata used by the guided setup."""
+
+import json
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from akkudoktoreos.config.config import ConfigEOS
+from akkudoktoreos.server.dash import guidedsetup, setuphomeassistant
+
+
+@pytest.fixture
+def supervisor(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Supply an add-on token and intercept calls to the local Supervisor."""
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "test-token")
+    get = Mock(return_value=Mock(status_code=200))
+    monkeypatch.setattr(setuphomeassistant.requests, "get", get)
+    return get
+
+
+class TestHomeCoordinates:
+    """Only valid, complete coordinates from Home Assistant reach the location step."""
+
+    @pytest.mark.parametrize(("latitude", "longitude"), [(0, 0), (-90, 180), (47.5, 11.6)])
+    def test_reads_both_coordinates(
+        self, supervisor: Mock, latitude: float, longitude: float
+    ) -> None:
+        """Accept zero, boundaries and fractional degrees while discarding unrelated data."""
+        supervisor.return_value.json.return_value = {
+            "latitude": latitude,
+            "longitude": longitude,
+            "location_name": "Private address",
+        }
+        assert setuphomeassistant.home_coordinates() == {
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+        supervisor.assert_called_once_with(
+            "http://supervisor/core/api/config",
+            headers={"Authorization": "Bearer test-token"},
+            timeout=5,
+            allow_redirects=False,
+        )
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            [],
+            {"latitude": 51},
+            {"latitude": True, "longitude": 1},
+            {"latitude": float("nan"), "longitude": 1},
+            {"latitude": 90.01, "longitude": 1},
+            {"latitude": 51, "longitude": -180.01},
+            {"latitude": 51, "longitude": float("inf")},
+        ],
+    )
+    def test_invalid_coordinates(self, supervisor: Mock, payload: Any) -> None:
+        """Reject a partial or out-of-range pair instead of substituting zero."""
+        supervisor.return_value.json.return_value = payload
+        with pytest.raises(setuphomeassistant.HomeAssistantUnavailable):
+            setuphomeassistant.home_coordinates()
+
+    def test_no_supervisor(self, supervisor: Mock, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Avoid a network request on standalone installations."""
+        monkeypatch.delenv("SUPERVISOR_TOKEN")
+        with pytest.raises(setuphomeassistant.HomeAssistantUnavailable):
+            setuphomeassistant.home_coordinates()
+        assert setuphomeassistant.setup_entities() == []
+        supervisor.assert_not_called()
+
+
+class TestSetupEntities:
+    """The picker uses only descriptive metadata matching the adapter's expected units."""
+
+    def test_semantics_and_private_attributes(self, supervisor: Mock) -> None:
+        """Keep precise units, skip EOS outputs and avoid exposing raw states or attributes."""
+        states = [
+            ("sensor.meter", "kWh", "energy", "total_increasing", "energy"),
+            ("sensor.interval", "kWh", "energy", "measurement", "number"),
+            ("sensor.wh", "Wh", "energy", "total_increasing", "number"),
+            ("sensor.solar_power", "W", "power", "measurement", "power"),
+            ("sensor.solar_kw", "kW", "power", "measurement", "number"),
+            ("sensor.temp", "°C", "temperature", "measurement", "temperature"),
+            ("sensor.battery_soc_factor", None, None, "measurement", "soc"),
+            ("sensor.battery_soc_percent", "%", "battery", "measurement", "number"),
+            ("sensor.battery_soc_factor_percent", "%", "battery", "measurement", "number"),
+            ("input_boolean.charge_allowed", None, None, None, "state"),
+        ]
+        payload = [
+            {
+                "entity_id": key,
+                "state": "unavailable",
+                "attributes": {
+                    "friendly_name": key + " label",
+                    "unit_of_measurement": unit,
+                    "device_class": device_class,
+                    "state_class": state_class,
+                    "other": "sensitive",
+                },
+            }
+            for key, unit, device_class, state_class, kind in states
+        ]
+        payload.extend([{"entity_id": "camera.garden"}, {"entity_id": "sensor.eos_plan"}])
+        supervisor.return_value.json.return_value = payload
+        entities = setuphomeassistant.setup_entities()
+        assert {entry["id"]: entry["kind"] for entry in entities} == {
+            key: kind for key, _, _, _, kind in states
+        }
+        assert all(set(entry) == {"id", "kind", "name"} for entry in entities)
+        assert all(entry["name"] == entry["id"] + " label" for entry in entities)
+        assert "sensitive" not in json.dumps(entities)
+
+    def test_unavailable_supervisor(self, supervisor: Mock) -> None:
+        """Allow manual input even when the states endpoint fails."""
+        supervisor.side_effect = requests.Timeout()
+        assert setuphomeassistant.setup_entities() == []
+        with pytest.raises(setuphomeassistant.HomeAssistantUnavailable):
+            setuphomeassistant.home_coordinates()
+        supervisor.side_effect = None
+        supervisor.return_value.status_code = 403
+        assert setuphomeassistant.setup_entities() == []
+
+    def test_step_shares_catalog(
+        self, supervisor: Mock, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Request one catalog per HA step and keep stored values and EOS-only outputs."""
+        config = config_eos.model_dump(mode="json")
+        ha = config["adapter"]["homeassistant"]
+        ha["homeassistant_entity_ids"] = ["camera.garden"]
+        ha["load_emr_entity_ids"] = ["sensor.stored_manual_id"]
+        ha["eos_solution_entity_ids"] = ["sensor.eos_solution"]
+        monkeypatch.setattr(guidedsetup, "_request", lambda *args, **kwargs: config)
+        supervisor.reset_mock()
+        supervisor.return_value.json.return_value = [
+            {"entity_id": "sensor.power", "attributes": {"unit_of_measurement": "W"}}
+        ]
+        assert "entities" not in guidedsetup.setup_state("eos", 8503, "location")
+        state = guidedsetup.setup_action(
+            "eos",
+            8503,
+            {
+                "step": "homeassistant",
+                "action": "update",
+                "key": "adapter.homeassistant.load_emr_entity_ids",
+                "value": ["sensor.stored_manual_id"],
+            },
+        )
+        supervisor.assert_called_once()
+        assert state["entities"] == [
+            {"id": "sensor.power", "kind": "power", "name": "sensor.power"}
+        ]
+        fields = {field["key"]: field for field in state["fields"]}
+        assert fields["adapter.homeassistant.load_emr_entity_ids"]["value"] == [
+            "sensor.stored_manual_id"
+        ]
+        assert fields["adapter.homeassistant.solution_entity_ids"]["options"] == [
+            "sensor.eos_solution"
+        ]
+        assert "camera.garden" not in json.dumps(state)

@@ -1,5 +1,6 @@
 """Read and edit the configuration exposed by each guided setup step."""
 
+import os
 from typing import Any, Literal
 
 import requests
@@ -8,6 +9,11 @@ from akkudoktoreos.config.config import ConfigEOS
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
 from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
+from akkudoktoreos.server.dash.setuphomeassistant import (
+    HomeAssistantUnavailable,
+    home_coordinates,
+    setup_entities,
+)
 from akkudoktoreos.server.dash.uihints import UI_HINTS
 from akkudoktoreos.server.dash.wizard import (
     WIZARD_STEPS,
@@ -95,7 +101,13 @@ def _field(key: str, details: dict[str, dict]) -> dict[str, Any]:
         field["configured"] = bool(value)
 
     options = list(hint.options) if hint else []
-    if hint and hint.options_from:
+    # Home Assistant inputs share one typed catalog on their step. Output
+    # fields still use the dedicated EOS instruction and solution options.
+    if (
+        hint
+        and hint.options_from
+        and hint.options_from != "adapter.homeassistant.homeassistant_entity_ids"
+    ):
         options = config_value(details, hint.options_from) or []
     elif key == "weather.provider":
         options = config_value(details, "weather.providers") or []
@@ -152,7 +164,9 @@ def _review(details: dict[str, dict]) -> dict[str, list[dict[str, Any]]]:
     return summary
 
 
-def _snapshot(config: dict[str, Any], step: WizardStep) -> dict[str, Any]:
+def _snapshot(
+    config: dict[str, Any], step: WizardStep, *, include_entities: bool = True
+) -> dict[str, Any]:
     # create_config_details uses a display placeholder for absent fields. Never
     # offer that placeholder as an editable value after an incomplete response.
     missing = object()
@@ -173,6 +187,10 @@ def _snapshot(config: dict[str, Any], step: WizardStep) -> dict[str, Any]:
         ],
         "fields": [_field(name, details) for name in names],
     }
+    if step.id == "location":
+        state["canImportHomeLocation"] = bool(os.environ.get("SUPERVISOR_TOKEN"))
+    if step.id == "homeassistant" and include_entities:
+        state["entities"] = setup_entities()
     if step.id == "finish":
         state["summary"] = _review(details)
     return state
@@ -202,12 +220,19 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
     if step.id != data.get("step"):
         raise SetupError("invalid", 400)
     url = f"http://{eos_host}:{eos_port}/v1/config"
+    if data.get("action") == "import_home_location" and step.id == "location":
+        try:
+            coordinates = home_coordinates()
+        except HomeAssistantUnavailable as error:
+            raise SetupError("location_unavailable", 502) from error
+        # Submit both coordinates together so an incomplete location is never applied.
+        return _snapshot(_request("PUT", url, value={"general": coordinates}), step)
     if data.get("action") == "save" and step.id == "finish":
         return _snapshot(_request("PUT", f"{url}/file", saving=True), step)
     key = data.get("key")
     if data.get("action") != "update" or not isinstance(key, str) or "value" not in data:
         raise SetupError("invalid", 400)
-    state = setup_state(eos_host, eos_port, step.id)
+    state = _snapshot(_request("GET", url), step, include_entities=False)
     field = next((field for field in state["fields"] if field["key"] == key), None)
     if not field or field["readonly"]:
         raise SetupError("invalid", 400)

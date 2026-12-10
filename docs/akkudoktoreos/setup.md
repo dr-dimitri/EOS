@@ -18,6 +18,15 @@ browser when available. Choose **Start setup**, then move through the steps with
 **Back**. To revisit a setting directly, select its step in the navigation. On a phone, use
 the step selector above the form.
 
+In the Home Assistant add-on, choose **Use Home Assistant location** in the **Location** step
+to apply the home latitude and longitude together. You can edit either coordinate afterwards.
+
+In the **Home Assistant** step, search suggestions by entity ID or friendly name. For meter
+readings, the assistant suggests cumulative energy sensors measured in kWh. Several meters can
+have the same unit, so check the name and direction before choosing one. For device readings,
+select the EOS measurement key first to get suggestions for that measurement. You can also enter
+an entity ID manually, for example when your sensor lacks metadata.
+
 Choose **Apply change** to send a field to EOS. Changing steps or switching languages keeps
 edits in the open page. The final review links back to each topic, lists unapplied changes and
 lets you save the configuration file. EOS uses applied changes immediately. Leaving the page

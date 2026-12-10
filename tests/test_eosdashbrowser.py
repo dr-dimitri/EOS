@@ -265,3 +265,134 @@ class TestEOSdashInBrowser:
         dash.page.wait_for_selector(f"{planes} >> text=1 item")
         assert dash.page.locator("#wizard[hx-vals*='\"pv\"']").count() == 1
         assert dash.errors == []
+
+    def test_import_home_coordinates_preserves_other_drafts(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Only replace coordinate drafts after a successful Home Assistant import."""
+        from playwright.sync_api import expect
+
+        base = str(servers["eosdash_server"])
+        state = requests.get(f"{base}/eosdash/setup/state?step=location", timeout=10).json()
+        state["canImportHomeLocation"] = True
+        with chromium.new_page(locale="de-DE") as page:
+            page.route("**/setup/state?*", lambda route: route.fulfill(json=state))
+            page.route("**/setup/action", lambda route: route.fulfill(status=502))
+            page.goto(f"{base}/eosdash/setup/#location")
+            latitude = page.get_by_label("Breitengrad (°)", exact=True)
+            longitude = page.get_by_label("Längengrad (°)", exact=True)
+            timezone = page.locator('[id="field-general.timezone_override"]')
+            latitude.fill("51.222")
+            timezone.fill("Europe/Vienna")
+            import_button = page.get_by_role("button", name="Standort aus Home Assistant übernehmen")
+            page.on("dialog", lambda dialog: dialog.accept())
+            import_button.click()
+            expect(page.locator("#notice")).to_contain_text("konnte nicht übernommen werden")
+            expect(latitude).to_have_value("51.222")
+
+            for field in state["fields"]:
+                if field["key"] == "general.latitude":
+                    field["value"] = 48.21
+                elif field["key"] == "general.longitude":
+                    field["value"] = 16.37
+            page.route("**/setup/action", lambda route: route.fulfill(json=state))
+            with page.expect_request(lambda request: request.method == "POST") as submitted:
+                import_button.click()
+            assert submitted.value.post_data_json == {
+                "action": "import_home_location",
+                "step": "location",
+            }
+            expect(latitude).to_have_value("48.21")
+            expect(longitude).to_have_value("16.37")
+            expect(timezone).to_have_value("Europe/Vienna")
+            latitude.fill("48.2")
+            apply_latitude = latitude.locator("..").get_by_role("button", name="Änderung übernehmen")
+            expect(apply_latitude).to_be_visible()
+
+    def test_guided_entity_search_matches_the_selected_purpose(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Find compatible suggestions and retain manually entered IDs through submission."""
+        from playwright.sync_api import expect
+
+        prefix = "adapter.homeassistant."
+        snapshot = {
+            "step": "homeassistant",
+            "steps": [
+                {"id": "homeassistant", "pending": False},
+                {"id": "finish", "pending": False},
+            ],
+            "fields": [
+                {
+                    "key": prefix + "grid_import_emr_entity_ids",
+                    "kind": "multiselect",
+                    "value": ["sensor.legacy_meter"],
+                },
+                {
+                    "key": prefix + "device_measurement_entity_ids",
+                    "kind": "json",
+                    "widget": "map",
+                    "value": {"battery_soc_factor": "sensor.legacy_soc"},
+                    "keys": ["battery-soc-factor", "battery-power-l1-w"],
+                },
+                {
+                    "key": prefix + "solution_entity_ids",
+                    "kind": "multiselect",
+                    "value": [],
+                    "options": ["sensor.eos_future_solution"],
+                },
+            ],
+            "entities": [
+                {"id": f"sensor.meter_{i}", "name": f"Meter {i}", "kind": "energy"}
+                for i in range(10)
+            ]
+            + [
+                {"id": "sensor.z1", "name": "Netzbezug Haus", "kind": "energy"},
+                {"id": "sensor.z2", "name": "Batterieleistung", "kind": "power"},
+                {"id": "sensor.z3", "name": "Ladezustand", "kind": "soc"},
+            ],
+        }
+        with chromium.new_page(locale="de-DE") as page:
+            page.route("**/setup/state?*", lambda route: route.fulfill(json=snapshot))
+            page.route("**/setup/action", lambda route: route.fulfill(json=snapshot))
+            page.goto(str(servers["eosdash_server"]) + "/eosdash/setup/#homeassistant")
+            meter = page.locator("form").filter(
+                has=page.get_by_label("Entitäten der Netzbezugszähler (kWh)")
+            )
+            meter.locator("summary").click()
+            results = meter.locator("details li button")
+            expect(results).to_have_count(8)
+            expect(results.first).to_contain_text("Netzbezug Haus")
+            meter.get_by_role("searchbox").fill("Batterieleistung")
+            expect(results).to_have_count(0)
+            meter.get_by_role("searchbox").fill("netzbezug")
+            expect(results).to_have_count(1)
+            meter.get_by_role("searchbox").fill("z1")
+            results.first.click()
+            value = meter.locator("textarea")
+            expect(value).to_have_value("sensor.legacy_meter\nsensor.z1")
+            meter.locator("summary").click()
+            expect(results.filter(has_text="Netzbezug Haus")).to_have_count(0)
+            value.fill("sensor.legacy_meter\nsensor.z1\nsensor.custom")
+            with page.expect_request(lambda request: request.method == "POST") as submitted:
+                meter.get_by_role("button", name="Änderung übernehmen").click()
+            assert submitted.value.post_data_json["value"] == [
+                "sensor.legacy_meter",
+                "sensor.z1",
+                "sensor.custom",
+            ]
+            mapping = page.locator(
+                '[id="field-adapter.homeassistant.device_measurement_entity_ids"]'
+            )
+            mapping.locator("summary").click()
+            expect(mapping.locator("li button")).to_have_count(1)
+            expect(mapping.locator("li button")).to_contain_text("Ladezustand")
+            mapping.get_by_label("EOS-Schlüssel").fill("battery_power_l1_w")
+            mapping.locator("summary").click()
+            mapping.get_by_role("button", name="Batterieleistung sensor.z2").click()
+            expect(mapping.get_by_label("Entitäts-ID", exact=True)).to_have_value("sensor.z2")
+            outputs = page.locator("form").filter(
+                has=page.get_by_label("Entitäten für Planungsergebnisse")
+            )
+            outputs.locator("summary").click()
+            expect(outputs.locator("li button")).to_have_text("sensor.eos_future_solution")

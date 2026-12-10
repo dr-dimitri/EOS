@@ -149,3 +149,14 @@ input[type="checkbox"] { width: 1.1rem; height: 1.1rem; accent-color: var(--acce
 }
 .review-values dt { color: var(--muted); }
 .review-values dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
+.entity-search { margin-block: .6rem; }
+.entity-search summary { color: var(--accent); cursor: pointer; font-weight: 600; }
+.entity-search input { margin-top: .45rem; }
+.entity-search ul { list-style: none; padding: 0; margin: .35rem 0; }
+.entity-search li + li { border-top: 1px solid var(--line); }
+.entity-search li button {
+  width: 100%; padding: .45rem .65rem; border: 0; border-radius: .25rem;
+  text-align: start; overflow-wrap: anywhere;
+}
+.entity-search li button:hover { background: var(--tint); }
+.entity-search small { display: block; color: var(--muted); font-weight: 400; }

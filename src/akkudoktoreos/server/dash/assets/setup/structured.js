@@ -1,3 +1,5 @@
+import { entitySearch } from "./entities.js";
+
 // Expose common settings as labelled inputs and keep other properties when editing a row.
 const deviceColumns = {
   "devices.batteries": [["capacity", "profile_adjustment.nominal_capacity_wh", "number"]],
@@ -56,7 +58,7 @@ function updateProperty(record, path, value) {
   return {...record, [property]: value};
 }
 
-export function structuredEditor(field, draftRows, catalog, onChange) {
+export function structuredEditor(field, draftRows, catalog, onChange, entities) {
   const device = Object.hasOwn(deviceColumns, field.key);
   const mapped = field.widget === "map";
   const indexed = device || mapped;
@@ -87,6 +89,10 @@ export function structuredEditor(field, draftRows, catalog, onChange) {
 
   function draw() {
     editor.replaceChildren();
+    const keys = document.createElement("datalist");
+    keys.id = field.key + "-measurement-keys";
+    for (const key of field.keys || []) keys.append(new Option(key, key));
+    if (keys.options.length) editor.append(keys);
     rows.forEach((row, index) => {
       const group = document.createElement("fieldset");
       group.className = "setup-row";
@@ -95,9 +101,11 @@ export function structuredEditor(field, draftRows, catalog, onChange) {
       const inputs = document.createElement("div");
       inputs.className = "setup-row-fields";
       group.append(legend, inputs);
+      let picker;
       if (indexed) {
         const input = control(inputs, device ? words.id : words.key, "text", row.key, key => {
           row.key = key.trim();
+          if (picker) picker.open = false;
           if (device) row.data = {...row.data, device_id: row.key};
           validateKeys();
           emit();
@@ -105,12 +113,20 @@ export function structuredEditor(field, draftRows, catalog, onChange) {
         input.required = true;
         input.pattern = ".*\\S.*";
         input.dataset.rowKey = "";
+        if (keys.options.length) input.setAttribute("list", keys.id);
       }
       if (mapped) {
-        control(inputs, words.entity, "text", row.data, value => {
+        const entityInput = control(inputs, words.entity, "text", row.data, value => {
           row.data = value.trim();
           emit();
-        }).required = true;
+        });
+        entityInput.required = true;
+        picker = entitySearch(field, entities, catalog.ui, id => {
+          entityInput.value = id;
+          row.data = id;
+          emit();
+        }, () => [row.data], () => row.key);
+        group.append(picker);
       } else {
         for (const [label, path, type] of columns) {
           const value = path.split(".").reduce((object, key) => object?.[key], row.data);

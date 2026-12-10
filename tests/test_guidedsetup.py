@@ -30,6 +30,47 @@ def api(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> Mock:
 class TestGuidedSetup:
     """Guided setup snapshots and authorized writes."""
 
+    @pytest.mark.parametrize("token", ["", "supervisor-test-token"])
+    def test_location_import_availability(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch, token: str
+    ) -> None:
+        """Only advertise the one-click import when the Supervisor API is accessible."""
+        monkeypatch.setenv("SUPERVISOR_TOKEN", token)
+        assert setup_state("eos", 8503, "location")["canImportHomeLocation"] is bool(token)
+
+    def test_home_location_uses_one_sparse_update(
+        self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Write both Supervisor coordinates together, retaining unrelated settings."""
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server.eos import app
+
+        coordinates = {"latitude": -33.869, "longitude": 151.209}
+        monkeypatch.setattr(guidedsetup, "home_coordinates", lambda: coordinates)
+        config_eos.merge_settings_from_dict({"general": {"timezone_override": "Europe/Berlin"}})
+        request = Mock(wraps=TestClient(app).request)
+        monkeypatch.setattr(guidedsetup.requests, "request", request)
+        state = setup_action("eos", 8503, {"action": "import_home_location", "step": "location"})
+        request.assert_called_once_with(
+            "PUT", "http://eos:8503/v1/config", json={"general": coordinates}, timeout=10
+        )
+        values = {field["key"]: field["value"] for field in state["fields"]}
+        assert values["general.latitude"] == coordinates["latitude"]
+        assert values["general.longitude"] == coordinates["longitude"]
+        assert values["general.timezone_override"] == "Europe/Berlin"
+
+    def test_unavailable_home_location_keeps_previous_settings(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing or invalid Supervisor response never triggers an EOS write."""
+        monkeypatch.setattr(
+            guidedsetup, "home_coordinates", Mock(side_effect=guidedsetup.HomeAssistantUnavailable)
+        )
+        with pytest.raises(SetupError, match="location_unavailable"):
+            setup_action("eos", 8503, {"action": "import_home_location", "step": "location"})
+        api.assert_not_called()
+
     def test_selected_provider_and_secret(self, config: dict[str, Any], api: Mock) -> None:
         """Only show the selected provider's fields and conceal stored credentials."""
         config["pvforecast"]["provider"] = "PVForecastSolcast"
@@ -97,6 +138,7 @@ class TestGuidedSetup:
             {"step": "location", "action": "update", "key": "../file", "value": "save"},
             {"step": "location", "action": "update", "key": "general.latitude"},
             {"step": "location", "action": "save"},
+            {"step": "weather", "action": "import_home_location"},
             {"step": "unknown", "action": "save"},
         ],
     )
