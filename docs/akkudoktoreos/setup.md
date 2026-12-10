@@ -7,8 +7,22 @@ A freshly installed EOS runs, but it does not know your home yet: where it is, w
 looks like, what electricity costs and which devices it may plan for. The **setup assistant** of
 EOSdash takes you through these settings step by step.
 
-Open EOSdash - by default at [http://localhost:8504](http://localhost:8504), or with **Open Web UI**
-in the Home Assistant add-on - and select **Setup** in the menu.
+Open EOSdash at [http://localhost:8504](http://localhost:8504) or choose **Open Web UI** in
+the Home Assistant add-on. Choose **Guided setup** for the step-by-step interface, or **Setup**
+for the configuration-card interface described below.
+
+## Guided setup
+
+Choose **English** or **Deutsch** in the top bar. The assistant starts with the language of your
+browser when available. Choose **Start setup**, then move through the steps with **Next** and
+**Back**. To revisit a setting directly, select its step in the navigation. On a phone, use
+the step selector above the form.
+
+Choose **Apply change** to send a field to EOS. Changing steps or switching languages keeps
+edits in the open page. The final review links back to each topic, lists unapplied changes and
+lets you save the configuration file. EOS uses applied changes immediately. Leaving the page
+discards unapplied edits. Reopening the assistant restores the language and last step in the
+same browser.
 
 ![EOSdash setup assistant](../_static/eosdash_setup.png)
 

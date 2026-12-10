@@ -86,6 +86,11 @@ def collect_testable_routes(app):
             continue
         path = r.path
 
+        # A template needs actual path parameters. Tests for the individual
+        # components supply those, including the guided setup's static files.
+        if "GET" not in getattr(r, "methods", ()) or "{" in path:
+            continue
+
         # skip API-style or binary endpoints:
         if path.startswith("/api"):
             continue

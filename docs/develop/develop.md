@@ -689,6 +689,14 @@ Before making major changes, open an issue or discuss with maintainers.
 
 Update docstrings, comments, and any relevant documentation.
 
+### Translating guided setup
+
+EOSdash loads the guided setup language catalogs from
+`src/akkudoktoreos/server/dash/assets/setup/locale/`. To add a language, copy `en.json` to a
+file named for the language code and translate the values. Keep the keys, configuration paths
+and placeholders such as `{current}` and `{total}`. Register the code and native language name
+in `languages.json` to make the translation available in the language selector.
+
 ### Start or Reopen the Home Assistant Dev Container in VS Code
 
 ### 1. Open Visual Studio Code

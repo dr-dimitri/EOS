@@ -1,0 +1,462 @@
+import { structuredEditor } from "./structured.js";
+
+const byId = (id) => document.getElementById(id);
+const drafts = new Map();
+const catalogs = new Map();
+let languages;
+let language;
+let catalog;
+let state;
+let busy = false;
+let pendingHistoryStep = null;
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(label, handler, className) {
+  const node = el("button", label, className);
+  node.type = "button";
+  node.addEventListener("click", handler);
+  return node;
+}
+
+function preference(name, value) {
+  try {
+    const key = "eos.guidedSetup." + name;
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key);
+  } catch {
+    return null; // Navigation also works when the browser blocks storage.
+  }
+}
+
+function ui(key) { return catalog.ui[key]; }
+function stepTitle(id) { return catalog.steps[id].title; }
+function fieldLabel(key) { return catalog.fields[key] || key; }
+function optionLabel(value) { return catalog.options?.[value] || value; }
+function option(value, label) { return new Option(label, value); }
+
+async function json(url, body) {
+  const options = { cache: "no-store" };
+  if (body) {
+    options.method = "POST";
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error("Request failed: " + response.status);
+  const result = await response.json();
+  if (result.error) throw new Error(result.error);
+  return result;
+}
+
+function notice(message = "", retry, failed = false) {
+  const box = byId("notice");
+  box.classList.toggle("error", failed);
+  box.replaceChildren(message);
+  if (retry) box.append(button(catalog ? ui("retry") : "Retry / Erneut versuchen", retry));
+}
+
+function lock(value) {
+  busy = value;
+  for (const id of ["navigation", "step", "actions", "language"]) byId(id).inert = value;
+  byId("content").setAttribute("aria-busy", String(value));
+  if (!value && pendingHistoryStep !== null) {
+    const target = pendingHistoryStep;
+    pendingHistoryStep = null;
+    queueMicrotask(() => navigate(target, false));
+  }
+}
+
+async function changeLanguage(code) {
+  if (!catalogs.has(code)) catalogs.set(code, await json("./locale/" + encodeURIComponent(code) + ".json"));
+  language = code;
+  catalog = catalogs.get(code);
+  document.documentElement.lang = code;
+  document.title = "EOS · " + ui("title");
+  byId("app-title").textContent = ui("title");
+  byId("language-label").textContent = ui("language");
+  byId("dashboard").textContent = ui("dashboard");
+  byId("skip").textContent = ui("skipToContent");
+  byId("language").value = code;
+}
+
+function writeStepURL(id, push) {
+  const url = new URL(location.href);
+  url.hash = id;
+  if (location.hash === url.hash) return;
+  if (push) history.pushState(null, "", url);
+  else history.replaceState(null, "", url);
+}
+
+async function navigate(id, push = true, focus = true) {
+  if (busy) return;
+  if (!Object.hasOwn(catalog.steps, id)) id = "start";
+  lock(true);
+  if (push) writeStepURL(id, true);
+  notice(ui("loading"));
+  try {
+    state = await json("./state?step=" + encodeURIComponent(id));
+    if (pendingHistoryStep === null) writeStepURL(state.step, false);
+    preference("step", state.step);
+    render();
+    if (focus) byId("content").focus();
+  } catch {
+    if (state && pendingHistoryStep === null) writeStepURL(state.step, false);
+    notice(ui("loadError"), () => navigate(id), true);
+  } finally {
+    lock(false);
+  }
+}
+
+function stepLink(id, label) {
+  const link = el("a", label);
+  link.href = "#" + id;
+  link.addEventListener("click", (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(id);
+  });
+  return link;
+}
+
+function navigation() {
+  const nav = byId("navigation");
+  nav.hidden = false;
+  nav.setAttribute("aria-label", ui("navigation"));
+  const desktop = el("div", undefined, "rail-desktop");
+  const list = el("ol");
+  const select = el("select");
+  select.id = "step-jump";
+  for (const [index, item] of state.steps.entries()) {
+    const link = stepLink(item.id);
+    const number = el("span", String(index + 1), "number");
+    number.setAttribute("aria-hidden", "true");
+    link.append(number, stepTitle(item.id));
+    if (item.id === state.step) link.setAttribute("aria-current", "step");
+    const li = el("li");
+    li.append(link);
+    list.append(li);
+    select.add(option(item.id, (index + 1) + ". " + stepTitle(item.id)));
+  }
+  desktop.append(el("h2", ui("navigation")), list);
+  const mobile = el("div", undefined, "rail-mobile");
+  const label = el("label", ui("navigation"));
+  label.htmlFor = select.id;
+  select.value = state.step;
+  select.onchange = () => navigate(select.value);
+  mobile.append(label, select);
+  nav.replaceChildren(desktop, mobile);
+}
+
+function displayValue(field) {
+  if (field.secret) return "";
+  if (field.value === null || field.value === undefined) return "";
+  if (field.kind === "multiselect" || field.key === "measurement.load_emr_keys") return field.value;
+  if (field.kind === "json") return JSON.stringify(field.value, null, 2);
+  return String(field.value);
+}
+
+function fieldForm(field) {
+  const form = el("form", undefined, "field");
+  const label = el("label", fieldLabel(field.key));
+  const inputId = "field-" + field.key;
+  const freeList = field.key === "measurement.load_emr_keys" ||
+    (field.kind === "multiselect" && field.key.startsWith("adapter.homeassistant."));
+  const draft = drafts.get(field.key);
+  let current = draft ? draft.value : displayValue(field);
+  const tools = el("div", undefined, "field-tools");
+  const feedback = el("p", undefined, "field-feedback");
+  feedback.setAttribute("role", "status");
+  const dirty = el("small", ui("unapplied"));
+  const apply = el("button", ui("apply"), "primary");
+  apply.type = "submit";
+  const discard = button(ui("discard"), () => {
+    drafts.delete(field.key);
+    render();
+    document.getElementById(inputId)?.focus();
+  });
+  tools.append(apply, discard, dirty);
+  tools.hidden = !draft;
+  function edit(value) {
+    current = value;
+    drafts.set(field.key, { step: state.step, value });
+    tools.hidden = false;
+    feedback.textContent = "";
+    refreshSaveButton();
+    notice();
+  }
+  let control;
+  let structured = false;
+  if (!field.readonly && field.kind === "json" && !freeList) {
+    control = structuredEditor(field, draft ? draft.value : field.value, catalog, edit);
+    structured = Boolean(control);
+  }
+  if (structured) {
+    const heading = el("div", label.textContent, "field-title");
+    heading.id = inputId + "-label";
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-labelledby", heading.id);
+    form.append(heading);
+  } else {
+    label.htmlFor = inputId;
+    form.append(label);
+  }
+
+  if (!control && field.kind === "multiselect" && !freeList && !field.readonly) {
+    control = el("div", undefined, "choice-list");
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-label", fieldLabel(field.key));
+    const values = Array.isArray(current) ? current : [];
+    for (const name of new Set([...(field.options || []), ...values])) {
+      const row = el("label");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.value = name;
+      checkbox.checked = values.includes(name);
+      checkbox.onchange = () => edit(Array.from(control.querySelectorAll(":checked"), (box) => box.value));
+      row.append(checkbox, optionLabel(name));
+      control.append(row);
+    }
+    if (control.childElementCount) {
+      label.htmlFor = inputId + "-first";
+      control.firstElementChild.firstElementChild.id = label.htmlFor;
+    }
+    if (control.childElementCount > 10) {
+      const filter = el("input");
+      filter.type = "search";
+      filter.placeholder = ui("searchOptions");
+      filter.setAttribute("aria-label", ui("searchOptions"));
+      filter.oninput = () => {
+        const query = filter.value.toLocaleLowerCase().trim();
+        for (const row of control.children) row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+      };
+      form.append(filter);
+      control.classList.add("filter-choices");
+    }
+  }
+  if (!control && (field.kind === "boolean" || field.kind === "select")) {
+    control = el("select");
+    if (field.nullable || current === "") control.add(option("", ui("emptyOption")));
+    if (field.kind === "boolean") {
+      control.add(option("true", ui("yes")));
+      control.add(option("false", ui("no")));
+    } else {
+      const options = new Set(field.options || []);
+      if (current) options.add(current);
+      for (const name of options) control.add(option(name, optionLabel(name)));
+    }
+  }
+  if (!control && (field.kind === "json" || field.kind === "multiselect")) {
+    control = el("textarea");
+    control.rows = !freeList && field.kind === "json" ? 5 : 3;
+    control.spellcheck = false;
+  }
+  if (!control) {
+    control = el("input");
+    control.type = field.secret ? "password" : field.kind === "number" ? "number" : "text";
+    if (field.kind === "number") control.step = "any";
+    if (field.secret) {
+      control.autocomplete = "new-password";
+      if (field.configured) control.placeholder = ui("secretPlaceholder");
+    }
+  }
+  control.id = inputId;
+  if (control.matches("input,textarea,select")) {
+    control.disabled = Boolean(field.readonly);
+    control.value = Array.isArray(current) ? current.join("\n") : current;
+    control.oninput = () => {
+      control.setCustomValidity("");
+      edit(control.value);
+    };
+  }
+  form.append(control);
+  if (control.tagName === "TEXTAREA") {
+    form.append(el("p", ui(!freeList && field.kind === "json" ? "jsonHint" : "listHint"), "hint"));
+  }
+  if (freeList && field.options?.length && !field.readonly) {
+    const suggestions = el("select");
+    suggestions.setAttribute("aria-label", ui("addSuggestion"));
+    suggestions.add(option("", ui("addSuggestion")));
+    for (const name of field.options) suggestions.add(option(name, name));
+    suggestions.onchange = () => {
+      const name = suggestions.value;
+      suggestions.value = "";
+      const entries = control.value.split("\n").map((line) => line.trim()).filter(Boolean);
+      if (name && !entries.includes(name)) {
+        control.value = [...entries, name].join("\n");
+        edit(control.value);
+      }
+    };
+    form.append(suggestions);
+  }
+  if (!field.readonly) {
+    feedback.id = "feedback-" + field.key;
+    form.append(tools, feedback);
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (busy || !drafts.has(field.key) || !form.reportValidity()) return;
+    let value = current;
+    if (!structured) {
+      if (value === "" && field.nullable) value = null;
+      else if (freeList) value = current.split("\n").map((line) => line.trim()).filter(Boolean);
+      else if (field.kind === "json") {
+        try { value = JSON.parse(current); }
+        catch {
+          control.setCustomValidity(ui("invalidJson"));
+          control.reportValidity();
+          return;
+        }
+      } else if (field.kind === "number") {
+        if (value === "" || !Number.isFinite(Number(value))) {
+          control.setCustomValidity(ui("updateError"));
+          control.reportValidity();
+          return;
+        }
+        value = Number(value);
+      } else if (field.kind === "boolean") value = value === "true";
+      else if (field.kind === "multiselect" && !Array.isArray(value)) {
+        value = current.split("\n").map((line) => line.trim()).filter(Boolean);
+      }
+    }
+    submit({ action: "update", step: state.step, key: field.key, value });
+  };
+  return form;
+}
+
+async function submit(body) {
+  if (busy) return;
+  lock(true);
+  notice(ui("loading"));
+  try {
+    state = await json("./action", body);
+    if (body.key) drafts.delete(body.key);
+    render();
+    const feedback = document.getElementById("feedback-" + body.key);
+    if (body.key && feedback) feedback.textContent = ui("applied");
+    else notice(ui(body.action === "save" ? "saved" : "applied"));
+  } catch {
+    const feedback = document.getElementById("feedback-" + body.key);
+    if (body.key && feedback) {
+      notice();
+      feedback.classList.add("error");
+      feedback.textContent = ui("updateError");
+    } else notice(ui(body.action === "save" ? "saveError" : "updateError"), null, true);
+  } finally {
+    lock(false);
+  }
+}
+
+function review() {
+  const section = el("section");
+  section.append(el("h2", ui("review")));
+  const list = el("ul", undefined, "review-list");
+  for (const item of state.steps.filter(({ id }) => id !== "start" && id !== "finish")) {
+    const li = el("li");
+    const link = stepLink(item.id);
+    link.className = "review-link";
+    link.append(el("strong", stepTitle(item.id)), el("span", ui(item.pending ? "pending" : "ready"), "flag" + (item.pending ? " pending" : "")));
+    li.append(link);
+    if (item.pending && catalog.steps[item.id].hint) li.append(el("p", catalog.steps[item.id].hint, "hint"));
+    list.append(li);
+  }
+  section.append(list);
+  if (drafts.size) {
+    section.append(el("h2", ui("pendingDrafts")));
+    const pending = el("ul", undefined, "draft-list");
+    for (const [key, draft] of drafts) {
+      const li = el("li");
+      li.append(stepLink(draft.step, fieldLabel(key)), button(ui("discard"), () => {
+        drafts.delete(key);
+        render();
+      }));
+      pending.append(li);
+    }
+    section.append(pending);
+  }
+  return section;
+}
+
+function refreshSaveButton() {
+  const save = byId("save-configuration");
+  if (save) save.disabled = drafts.size > 0;
+}
+
+function render() {
+  navigation();
+  const index = state.steps.findIndex((item) => item.id === state.step);
+  const step = catalog.steps[state.step];
+  byId("step-count").textContent = ui("stepCount").replace("{current}", index + 1).replace("{total}", state.steps.length);
+  const progress = byId("progress");
+  progress.hidden = false;
+  progress.max = state.steps.length;
+  progress.value = index + 1;
+  progress.setAttribute("aria-label", ui("progress"));
+  const screen = byId("step");
+  screen.replaceChildren(el("h1", step.title), el("p", step.description, "description"));
+  if (state.steps[index].pending && step.hint) screen.append(el("p", step.hint, "hint"));
+  for (const field of state.fields) screen.append(fieldForm(field));
+  if (state.step === "finish") screen.append(review());
+  const actions = byId("actions");
+  actions.replaceChildren();
+  if (index > 0) actions.append(button(ui("back"), () => navigate(state.steps[index - 1].id)));
+  if (index < state.steps.length - 1) {
+    actions.append(button(ui(index === 0 ? "begin" : "next"), () => navigate(state.steps[index + 1].id), "primary"));
+  } else {
+    const save = button(ui("saveFile"), () => {
+      if (!drafts.size) submit({ action: "save", step: "finish" });
+    }, "primary");
+    save.id = "save-configuration";
+    actions.append(save);
+    refreshSaveButton();
+  }
+  notice();
+}
+
+async function start() {
+  try {
+    languages = await json("./locale/languages.json");
+    const codes = Object.keys(languages);
+    const requested = [preference("language"), ...(navigator.languages || [navigator.language]), "en"];
+    const code = requested.map((tag) => tag?.toLowerCase().split("-")[0]).find((tag) => codes.includes(tag)) || codes[0];
+    const select = byId("language");
+    select.replaceChildren(...codes.map((key) => option(key, languages[key])));
+    await changeLanguage(code);
+    select.hidden = false;
+    await navigate(location.hash.slice(1) || preference("step") || "start", false, false);
+  } catch {
+    notice("Setup could not be loaded. Einrichtung konnte nicht geladen werden.", start, true);
+  }
+}
+
+byId("language").addEventListener("change", async (event) => {
+  if (busy) return;
+  lock(true);
+  try {
+    await changeLanguage(event.target.value);
+    preference("language", language);
+    if (state) render();
+  } catch {
+    byId("language").value = language;
+    notice(ui("loadError"), null, true);
+  } finally {
+    lock(false);
+  }
+});
+byId("skip").onclick = (event) => { event.preventDefault(); byId("content").focus(); };
+window.addEventListener("popstate", () => {
+  if (busy) pendingHistoryStep = location.hash.slice(1) || "start";
+  else if (catalog) navigate(location.hash.slice(1) || "start", false);
+});
+window.addEventListener("beforeunload", (event) => {
+  if (drafts.size) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+start();

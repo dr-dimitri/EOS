@@ -1,0 +1,291 @@
+"""Tests for the data and editing interface of the guided setup."""
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from akkudoktoreos.config.config import ConfigEOS
+from akkudoktoreos.server.dash import guidedsetup
+from akkudoktoreos.server.dash.guidedsetup import SetupError, setup_action, setup_state
+
+
+@pytest.fixture
+def config(config_eos: ConfigEOS) -> dict[str, Any]:
+    """The configuration served by the REST API."""
+    return json.loads(config_eos.model_dump_json())
+
+
+@pytest.fixture
+def api(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> Mock:
+    """Replace the EOS REST API with an in-memory response."""
+    request = Mock(return_value=Mock(status_code=200, json=Mock(return_value=config)))
+    monkeypatch.setattr(guidedsetup.requests, "request", request)
+    return request
+
+
+class TestGuidedSetup:
+    """Guided setup snapshots and authorized writes."""
+
+    def test_selected_provider_and_secret(self, config: dict[str, Any], api: Mock) -> None:
+        config["pvforecast"]["provider"] = "PVForecastSolcast"
+        config["pvforecast"]["solcast"]["api_key"] = "private-api-key"
+        snapshot = setup_state("eos", 8503, "pv")
+        fields = {field["key"]: field for field in snapshot["fields"]}
+        assert snapshot["step"] == "pv"
+        assert len(snapshot["steps"]) == 11
+        assert fields["pvforecast.provider"]["kind"] == "select"
+        assert fields["pvforecast.provider"]["nullable"]
+        assert "PVForecastSolcast" in fields["pvforecast.provider"]["options"]
+        assert fields["pvforecast.solcast.api_key"]["value"] is None
+        assert fields["pvforecast.solcast.api_key"]["configured"]
+        assert "private-api-key" not in json.dumps(snapshot)
+        assert "pvforecast.vrm.token" not in fields
+
+    @pytest.mark.parametrize(
+        ("step", "key", "kind", "shape"),
+        [
+            ("location", "general.latitude", "number", None),
+            ("devices", "devices.inverters", "json", "object"),
+            ("measurements", "adapter.provider", "multiselect", None),
+            ("weather", "weather.provider", "select", None),
+            ("finish", "general.config_save_mode", "select", None),
+        ],
+    )
+    def test_field_widgets(
+        self, api: Mock, step: str, key: str, kind: str, shape: str | None
+    ) -> None:
+        snapshot = setup_state("eos", 8503, step)
+        field = next(field for field in snapshot["fields"] if field["key"] == key)
+        assert field["kind"] == kind
+        assert field.get("shape") == shape
+
+    def test_update_refreshes_provider_fields(self, config: dict[str, Any], api: Mock) -> None:
+        changed = {
+            **config,
+            "pvforecast": {**config["pvforecast"], "provider": "PVForecastSolcast"},
+        }
+        api.return_value.json.side_effect = [config, changed]
+        state = setup_action(
+            "eos",
+            8503,
+            {
+                "step": "pv",
+                "action": "update",
+                "key": "pvforecast.provider",
+                "value": "PVForecastSolcast",
+            },
+        )
+        api.assert_called_with(
+            "PUT",
+            "http://eos:8503/v1/config/pvforecast/provider",
+            json="PVForecastSolcast",
+            timeout=10,
+        )
+        assert "pvforecast.solcast.api_key" in {field["key"] for field in state["fields"]}
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"step": "location", "action": "update", "key": "ems.mode", "value": "OPTIMIZATION"},
+            {"step": "location", "action": "update", "key": "../file", "value": "save"},
+            {"step": "location", "action": "update", "key": "general.latitude"},
+            {"step": "location", "action": "save"},
+            {"step": "unknown", "action": "save"},
+        ],
+    )
+    def test_invalid_input_never_writes(self, api: Mock, data: dict[str, Any]) -> None:
+        with pytest.raises(SetupError, match="invalid"):
+            setup_action("eos", 8503, data)
+        assert all(call.args[0] == "GET" for call in api.call_args_list)
+
+    def test_mask_is_not_written(self, api: Mock, config: dict[str, Any]) -> None:
+        config["pvforecast"]["provider"] = "PVForecastSolcast"
+        setup_action(
+            "eos",
+            8503,
+            {"step": "pv", "action": "update", "key": "pvforecast.solcast.api_key", "value": "***"},
+        )
+        assert api.call_count == 1
+        assert api.call_args.args[0] == "GET"
+
+    def test_finish_saves_to_file(self, api: Mock) -> None:
+        assert setup_action("eos", 8503, {"step": "finish", "action": "save"})["step"] == "finish"
+        api.assert_called_once_with("PUT", "http://eos:8503/v1/config/file", json=None, timeout=10)
+
+    def test_unavailable_eos(self, api: Mock) -> None:
+        api.side_effect = requests.ConnectionError("Connection refused")
+        with pytest.raises(SetupError, match="unavailable") as error:
+            setup_state("eos", 8503, "location")
+        assert error.value.status_code == 502
+
+    def test_incomplete_snapshot_prevents_writes(self, api: Mock) -> None:
+        api.return_value.json.return_value = {"general": {}}
+        with pytest.raises(SetupError, match="unavailable"):
+            setup_action(
+                "eos",
+                8503,
+                {"step": "location", "key": "general.latitude", "action": "update", "value": 35},
+            )
+        assert api.call_count == 1
+        assert api.call_args.args[0] == "GET"
+
+    def test_invalid_value_redacts_api_detail(self, api: Mock) -> None:
+        api.side_effect = [api.return_value, Mock(status_code=422, text="submitted private value")]
+        with pytest.raises(SetupError, match="^invalid$") as error:
+            setup_action(
+                "eos",
+                8503,
+                {"step": "location", "action": "update", "key": "general.latitude", "value": "bad"},
+            )
+        assert error.value.status_code == 422
+
+    def test_roundtrip_existing_devices_and_planes(
+        self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Configuration from the real API, including computed fields, stays editable."""
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server.eos import app
+
+        config_eos.merge_settings_from_dict(
+            {
+                "devices": {
+                    "batteries": {
+                        "battery1": {
+                            "device_id": "battery1",
+                            "profile_adjustment": {"nominal_capacity_wh": 7000},
+                        }
+                    }
+                },
+                "pvforecast": {
+                    "provider": "PVForecastAkkudoktor",
+                    "planes": [{"name": "west", "peakpower": 3.2}],
+                },
+            }
+        )
+        monkeypatch.setattr(guidedsetup.requests, "request", TestClient(app).request)
+
+        battery_key = "devices.batteries"
+        batteries = next(
+            field["value"]
+            for field in setup_state("eos", 8503, "devices")["fields"]
+            if field["key"] == battery_key
+        )
+        batteries["battery1"]["profile_adjustment"]["nominal_capacity_wh"] = 7700
+        updated = setup_action(
+            "eos",
+            8503,
+            {"step": "devices", "action": "update", "key": battery_key, "value": batteries},
+        )
+        battery_value = next(
+            field["value"] for field in updated["fields"] if field["key"] == battery_key
+        )
+        assert battery_value["battery1"]["effective_nominal_capacity_wh"] == 7700
+
+        plane_key = "pvforecast.planes"
+        planes = next(
+            field["value"]
+            for field in setup_state("eos", 8503, "pv")["fields"]
+            if field["key"] == plane_key
+        )
+        planes[0]["peakpower"] = 4.5
+        updated = setup_action(
+            "eos", 8503, {"step": "pv", "action": "update", "key": plane_key, "value": planes}
+        )
+        plane_value = next(
+            field["value"] for field in updated["fields"] if field["key"] == plane_key
+        )
+        assert plane_value[0]["peakpower"] == 4.5
+        assert plane_value[0]["name"] == "west"
+
+
+class TestGuidedSetupCatalogs:
+    """Every published language can render every supported setup field and step."""
+
+    def test_complete_translations(self) -> None:
+        from importlib.resources import files
+
+        from akkudoktoreos.server.dash.wizard import WIZARD_STEPS
+
+        def translation_keys(node: dict[str, Any]) -> set[tuple[str, ...]]:
+            keys: set[tuple[str, ...]] = set()
+            for key, value in node.items():
+                if isinstance(value, dict):
+                    keys.update((key, *child) for child in translation_keys(value))
+                else:
+                    assert isinstance(value, str) and value.strip(), key
+                    keys.add((key,))
+            return keys
+
+        directory = files("akkudoktoreos.server.dash").joinpath("assets", "setup", "locale")
+        languages = json.loads(directory.joinpath("languages.json").read_text(encoding="utf-8"))
+        assert {"en", "de"} <= set(languages)
+        english = json.loads(directory.joinpath("en.json").read_text(encoding="utf-8"))
+        expected = translation_keys(english)
+        field_names = {name for step in WIZARD_STEPS for name in step.config_names}
+        for step in WIZARD_STEPS:
+            for choice in step.choices:
+                for names in choice.config_names.values():
+                    field_names.update(names)
+        for language in languages:
+            catalog = json.loads(directory.joinpath(f"{language}.json").read_text(encoding="utf-8"))
+            assert translation_keys(catalog) == expected
+            assert set(catalog["steps"]) == {step.id for step in WIZARD_STEPS}
+            assert field_names <= set(catalog["fields"])
+
+
+class TestGuidedSetupRoutes:
+    """The dashboard, static setup assets and data share the Home Assistant ingress prefix."""
+
+    def test_ingress_navigation_and_actions(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from urllib.parse import urljoin
+
+        from bs4 import BeautifulSoup
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server.dash import context, footer
+
+        monkeypatch.setenv("EOS_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setenv("EOS_DIR", str(tmp_path))
+        monkeypatch.setenv("EOS_SERVER__EOSDASH_SESSKEY", "test-only-signing-key")
+
+        from akkudoktoreos.server import eosdash
+
+        monkeypatch.setattr(footer, "get_alive", lambda *_: "alive")
+        monkeypatch.setattr(context, "ROOT_PATH", "/")
+        ingress = "/api/hassio_ingress/test-token"
+        # Supervisor strips the external prefix before forwarding each request.
+        client = TestClient(eosdash.app, headers={"X-Ingress-Path": ingress})
+        dashboard = client.get("/")
+        assert dashboard.status_code == 200
+        root = BeautifulSoup(dashboard.text, "html.parser")
+        link = root.find("a", string="Guided setup")
+        assert link is not None
+        assert urljoin(f"{ingress}/", str(link["href"])) == f"{ingress}/eosdash/setup/"
+        assert not link.has_attr("hx-get")
+
+        base = f"{ingress}/eosdash/setup/"
+        index = client.get(base.removeprefix(ingress))
+        assert index.status_code == 200
+        markup = BeautifulSoup(index.text, "html.parser")
+        script = markup.select_one('script[type="module"]')
+        assert script is not None
+        script_url = urljoin(base, str(script["src"]))
+        assert script_url.startswith(base)
+        assert client.get(script_url.removeprefix(ingress)).status_code == 200
+        assert client.get("/eosdash/setup/locale/de.json").json()["ui"]["language"] == "Sprache"
+
+        snapshot = client.get("/eosdash/setup/state", params={"step": "location"})
+        assert snapshot.status_code == 200
+        assert snapshot.json()["step"] == "location"
+        assert snapshot.headers["Cache-Control"] == "no-store"
+        call_count = api.call_count
+        rejected = client.post("/eosdash/setup/action", data={"action": "save", "step": "finish"})
+        assert rejected.status_code == 415
+        assert api.call_count == call_count

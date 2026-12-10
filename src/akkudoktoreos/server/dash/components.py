@@ -2,7 +2,7 @@ import json
 import re
 from typing import Any, Callable, Optional, Union
 
-from fasthtml.common import H1, Button, Div, Li, Select
+from fasthtml.common import A, H1, Button, Div, Li, Select
 from monsterui.foundations import stringify
 from monsterui.franken import (  # Select: Does not work - using Select from FastHTML instead;; Button: Does not pass hx_vals - using Button from FastHTML instead
     H3,
@@ -1264,12 +1264,13 @@ def DashboardTrigger(*c: Any, cls: Optional[Union[str, tuple]] = None, **kwargs:
     return Button(*c, submit=False, **kwargs)
 
 
-def DashboardTabs(dashboard_items: dict[str, str]) -> Card:
+def DashboardTabs(dashboard_items: dict[str, str], links: Optional[dict[str, str]] = None) -> Card:
     """Creates a dashboard tab with dynamic dashboard items.
 
     Args:
         dashboard_items (dict[str, str]): A dictionary of dashboard items where keys are item names
             and values are paths for navigation.
+        links: Links that open standalone pages.
 
     Returns:
         Card: A styled `Card` component containing the dashboard tabs.
@@ -1287,6 +1288,8 @@ def DashboardTabs(dashboard_items: dict[str, str]) -> Card:
         )
         for menu, path in dashboard_items.items()
     ]
+    for label, href in (links or {}).items():
+        dash_items.append(Li(A(label, href=href, cls="uk-btn uk-btn-primary uk-border-rounded")))
     return Card(TabContainer(*dash_items, cls="gap-4"), alt=True)
 
 
@@ -1310,6 +1313,7 @@ def Page(
     content: Any,
     footer_content: Any,
     footer_path: str,
+    links: Optional[dict[str, str]] = None,
 ) -> Div:
     """Generates a full-page layout with a header, dashboard items, content, and footer.
 
@@ -1319,13 +1323,14 @@ def Page(
         content (Any): The main content for the page.
         footer_content (Any): Footer content.
         footer_path (Any): Path to reload footer content from.
+        links: Links that open standalone pages.
 
     Returns:
         Div: A `Div` element representing the entire page layout.
     """
     return Container(
         DashboardHeader(title),
-        DashboardTabs(dashboard_items),
+        DashboardTabs(dashboard_items, links),
         DashboardContent(content),
         DashboardFooter(footer_content, path=footer_path),
         cls=("bg-background text-foreground p-4 space-y-4", ContainerT.xl),

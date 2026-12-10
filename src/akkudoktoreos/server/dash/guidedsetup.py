@@ -1,0 +1,170 @@
+"""Read and edit the configuration exposed by each guided setup step."""
+
+from typing import Any, Literal
+
+import requests
+
+from akkudoktoreos.config.config import ConfigEOS
+from akkudoktoreos.config.configabc import ConfigSaveMode
+from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
+from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
+from akkudoktoreos.server.dash.uihints import UI_HINTS
+from akkudoktoreos.server.dash.wizard import (
+    WIZARD_STEPS,
+    WizardStep,
+    config_value,
+    step_config_names,
+    step_todo,
+    wizard_step,
+)
+from akkudoktoreos.server.rest.secrets import is_masked, is_secret_key
+
+
+class SetupError(Exception):
+    """A setup failure with a translatable code safe to send to the browser."""
+
+    def __init__(self, code: str, status_code: int) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+def _request(
+    method: Literal["GET", "PUT"], url: str, *, value: Any = None, saving: bool = False
+) -> dict[str, Any]:
+    """Request a configuration snapshot without exposing server details or credentials."""
+    try:
+        response = requests.request(method, url, json=value, timeout=10)
+        if method == "PUT" and 400 <= response.status_code < 500 and not saving:
+            raise SetupError("invalid", 422)
+        response.raise_for_status()
+        config = response.json()
+        if not isinstance(config, dict) or not isinstance(config.get("general"), dict):
+            raise SetupError("unavailable", 502)
+        return config
+    except (requests.RequestException, ValueError) as error:
+        raise SetupError("save_failed" if saving else "unavailable", 502) from error
+
+
+def _field(key: str, details: dict[str, dict]) -> dict[str, Any]:
+    value = config_value(details, key)
+    annotation = details[key]["type"]
+    hint = UI_HINTS.get(key)
+    widget: str = hint.form if hint else "text"
+    secret = is_secret_key(key.rsplit(".", 1)[-1])
+    nullable = "Optional[" in annotation or "None" in annotation
+    field: dict[str, Any] = {
+        "key": key,
+        "value": None if secret else value,
+        "readonly": details[key]["read-only"] != "rw",
+        "secret": secret,
+        "nullable": nullable,
+    }
+    if secret:
+        field["configured"] = bool(value)
+
+    options = list(hint.options) if hint else []
+    if hint and hint.options_from:
+        options = config_value(details, hint.options_from) or []
+    elif key == "weather.provider":
+        options = config_value(details, "weather.providers") or []
+        widget = "select"
+    elif key == "general.config_save_mode":
+        options = list(ConfigSaveMode)
+        widget = "select"
+    elif key in {"elecprice.energycharts.bidding_zone", "feedintariff.energycharts.bidding_zone"}:
+        options = list(EnergyChartsBiddingZones)
+        widget = "select"
+
+    if widget in {"select", "select_list"}:
+        kind = "select" if widget == "select" else "multiselect"
+        # An existing selection can outlive a provider's advertised values.
+        selected = value if isinstance(value, list) else [value]
+        field["options"] = list(
+            dict.fromkeys(str(v) for v in [*options, *selected] if v is not None)
+        )
+    elif "dict[" in annotation or "list[" in annotation:
+        kind = "json"
+        shape = "object" if "dict[" in annotation else "array"
+        field.update(widget=widget if hint else "list", shape=shape)
+        if hint and hint.param_from:
+            field["keys"] = config_value(details, hint.param_from) or []
+        if options:
+            field["options"] = options
+    elif annotation in {
+        "float",
+        "<class 'int'>",
+        "<class 'float'>",
+        "Optional[int]",
+        "Optional[float]",
+    }:
+        kind = "number"
+    elif isinstance(value, bool) or annotation in {"<class 'bool'>", "Optional[bool]"}:
+        kind = "boolean"
+    else:
+        kind = "text"
+    field["kind"] = kind
+    return field
+
+
+def _snapshot(config: dict[str, Any], step: WizardStep) -> dict[str, Any]:
+    # create_config_details uses a display placeholder for absent fields. Never
+    # offer that placeholder as an editable value after an incomplete response.
+    missing = object()
+    if any(
+        get_nested_value(config, name.split("."), missing) is missing
+        for item in WIZARD_STEPS
+        for name in item.config_names
+    ):
+        raise SetupError("unavailable", 502)
+    details = create_config_details(ConfigEOS, config)
+    names = step_config_names(step, details)
+    if any(get_nested_value(config, name.split("."), missing) is missing for name in names):
+        raise SetupError("unavailable", 502)
+    return {
+        "step": step.id,
+        "steps": [
+            {"id": item.id, "pending": bool(step_todo(item, details))} for item in WIZARD_STEPS
+        ],
+        "fields": [_field(name, details) for name in names],
+    }
+
+
+def setup_state(eos_host: str, eos_port: str | int, step: str = "start") -> dict[str, Any]:
+    """Return the active step, its fields and current completion indicators."""
+    current = wizard_step(step)
+    if current.id != step:
+        raise SetupError("invalid", 400)
+    config = _request("GET", f"http://{eos_host}:{eos_port}/v1/config")
+    return _snapshot(config, current)
+
+
+def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> dict[str, Any]:
+    """Apply one visible field or save on the final step and return the resulting state.
+
+    Args:
+        eos_host: Hostname of the connected EOS server.
+        eos_port: Port of the EOS REST API.
+        data: Submitted step, action, field key and typed JSON value.
+
+    Raises:
+        SetupError: When the input is invalid or EOS cannot complete the request.
+    """
+    step = wizard_step(data.get("step"))
+    if step.id != data.get("step"):
+        raise SetupError("invalid", 400)
+    url = f"http://{eos_host}:{eos_port}/v1/config"
+    if data.get("action") == "save" and step.id == "finish":
+        return _snapshot(_request("PUT", f"{url}/file", saving=True), step)
+    key = data.get("key")
+    if data.get("action") != "update" or not isinstance(key, str) or "value" not in data:
+        raise SetupError("invalid", 400)
+    state = setup_state(eos_host, eos_port, step.id)
+    field = next((field for field in state["fields"] if field["key"] == key), None)
+    if not field or field["readonly"]:
+        raise SetupError("invalid", 400)
+    value = data["value"]
+    if field["secret"] and is_masked(key.rsplit(".", 1)[-1], value):
+        return state
+    config = _request("PUT", f"{url}/{key.replace('.', '/')}", value=value)
+    return _snapshot(config, step)

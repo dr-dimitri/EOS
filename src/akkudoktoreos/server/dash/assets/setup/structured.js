@@ -1,0 +1,143 @@
+// Expose common settings as labelled inputs and keep other properties when editing a row.
+const deviceColumns = {
+  "devices.batteries": [["capacity", "profile_adjustment.nominal_capacity_wh", "number"]],
+  "devices.electric_vehicles": [["capacity", "profile_adjustment.nominal_capacity_wh", "number"]],
+  "devices.inverters": [
+    ["power", "profile_adjustment.nominal_power_w", "number"],
+    ["connectedBattery", "battery_id", "text"]
+  ],
+  "devices.home_appliances": [
+    ["consumption", "consumption_wh", "number"],
+    ["duration", "duration_h", "number"]
+  ]
+};
+
+const planeColumns = [
+  ["peakpower", "peakpower", "number"],
+  ["tilt", "surface_tilt", "number"],
+  ["azimuth", "surface_azimuth", "number"],
+  ["inverterPower", "inverter_paco", "number"]
+];
+
+const windowColumns = [
+  ["startTime", "start_time", "text"],
+  ["windowDuration", "duration", "text"],
+  ["value", "value", "number"]
+];
+
+function button(text, className, action) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = className;
+  element.textContent = text;
+  element.addEventListener("click", action);
+  return element;
+}
+
+function control(parent, label, type, value, change) {
+  const wrapper = document.createElement("label");
+  const caption = document.createElement("span");
+  caption.textContent = label;
+  const input = document.createElement("input");
+  input.type = type;
+  if (type === "number") input.step = "any";
+  input.value = value ?? "";
+  input.addEventListener("input", () => change(input.value));
+  wrapper.append(caption, input);
+  parent.append(wrapper);
+  return input;
+}
+
+function updateProperty(record, path, value) {
+  const [property, child] = path.split(".");
+  if (child) {
+    return {...record, [property]: {...record[property], [child]: value}};
+  }
+  return {...record, [property]: value};
+}
+
+export function structuredEditor(field, currentValue, catalog, onChange) {
+  const device = Object.hasOwn(deviceColumns, field.key);
+  const mapped = field.widget === "map";
+  const indexed = device || mapped;
+  const plane = field.key === "pvforecast.planes";
+  const windows = field.widget === "time_windows";
+  if (!device && !mapped && !plane && !windows) return null;
+  const words = catalog.editor;
+  const editor = document.createElement("div");
+  editor.className = "setup-collection";
+  const rows = indexed
+    ? Object.entries(currentValue ?? {}).map(([key, data]) => ({key, data}))
+    : (currentValue ?? []).map(data => ({data}));
+  const columns = device ? deviceColumns[field.key] : plane ? planeColumns : windowColumns;
+
+  function emit() {
+    // Invalid duplicate keys must never overwrite another row in the submitted map.
+    if (indexed && new Set(rows.map(row => row.key)).size !== rows.length) return;
+    onChange(indexed ? Object.fromEntries(rows.map(row => [row.key, row.data])) : rows.map(row => row.data));
+  }
+
+  function validateKeys() {
+    const keys = editor.querySelectorAll("input[data-row-key]");
+    keys.forEach((input, i) => {
+      const duplicate = rows.some((row, j) => i !== j && row.key === rows[i].key);
+      input.setCustomValidity(duplicate ? words.duplicate : "");
+    });
+  }
+
+  function draw() {
+    editor.replaceChildren();
+    rows.forEach((row, index) => {
+      const group = document.createElement("fieldset");
+      group.className = "setup-row";
+      const legend = document.createElement("legend");
+      legend.textContent = words.row + " " + (index + 1);
+      const inputs = document.createElement("div");
+      inputs.className = "setup-row-fields";
+      group.append(legend, inputs);
+      if (indexed) {
+        const input = control(inputs, device ? words.id : words.key, "text", row.key, key => {
+          row.key = key.trim();
+          if (device) row.data = {...row.data, device_id: row.key};
+          validateKeys();
+          emit();
+        });
+        input.required = true;
+        input.pattern = ".*\\S.*";
+        input.dataset.rowKey = "";
+      }
+      if (mapped) {
+        control(inputs, words.entity, "text", row.data, value => {
+          row.data = value.trim();
+          emit();
+        }).required = true;
+      } else {
+        for (const [label, path, type] of columns) {
+          const value = path.split(".").reduce((object, key) => object?.[key], row.data);
+          control(inputs, words[label], type, value, raw => {
+            const updated = raw === "" ? null : type === "number" ? Number(raw) : raw;
+            row.data = updateProperty(row.data, path, updated);
+            emit();
+          });
+        }
+      }
+      group.append(button(words.remove, "setup-remove", () => {
+        rows.splice(index, 1);
+        draw();
+        emit();
+        editor.querySelector(".setup-add").focus();
+      }));
+      editor.append(group);
+    });
+    validateKeys();
+    editor.append(button(words.add, "setup-add", () => {
+      if (!editor.closest("form")?.reportValidity()) return;
+      rows.push({key: "", data: mapped ? "" : plane ? {surface_tilt: 30, surface_azimuth: 180} : {}});
+      draw();
+      emit();
+      editor.querySelectorAll("fieldset:last-of-type input")[0]?.focus();
+    }));
+  }
+  draw();
+  return editor;
+}

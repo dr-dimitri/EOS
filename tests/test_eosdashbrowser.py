@@ -202,6 +202,34 @@ class TestEOSdashInBrowser:
         assert "Step 2 of" in dash.page_content()
         assert dash.errors == []
 
+    def test_guided_setup_revisits_edits_in_both_languages(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Switch languages with a draft, revisit it, apply it and save from review."""
+        from playwright.sync_api import expect
+
+        with chromium.new_context(locale="de-DE", viewport={"width": 390, "height": 844}) as ctx:
+            page = ctx.new_page()
+            page.goto(str(servers["eosdash_server"]), wait_until="domcontentloaded")
+            page.get_by_role("link", name="Guided setup").click()
+            page.get_by_role("button", name="Einrichtung starten").click()
+            latitude = page.locator('[id="field-general.latitude"]')
+            latitude.fill("48.321")
+            page.get_by_role("button", name="Weiter").click()
+            page.locator("#language").select_option("en")
+            page.get_by_role("button", name="Back", exact=True).click()
+            expect(latitude).to_have_value("48.321")
+            page.get_by_role("button", name="Apply change").click()
+            expect(page.get_by_role("status")).to_have_text("Change applied")
+            page.locator("#step-jump").select_option("finish")
+            page.get_by_role("button", name="Save configuration").click()
+            expect(page.get_by_role("status")).to_have_text("Configuration saved")
+            page.reload()
+            expect(page.locator("#language")).to_have_value("en")
+            expect(page.locator("#step-jump")).to_have_value("finish")
+            page.locator("#step-jump").select_option("location")
+            expect(latitude).to_have_value("48.321")
+
     def test_setup_wizard_shows_provider_settings(self, dash: DashPage) -> None:
         """Selecting a provider in the setup wizard shows its settings, which work in the wizard."""
         assert dash.open_tab("/eosdash/wizard") == 200

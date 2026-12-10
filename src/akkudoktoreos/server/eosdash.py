@@ -9,8 +9,11 @@ import uvicorn
 from fasthtml.common import Base, FileResponse, JSONResponse, Script
 from loguru import logger
 from monsterui.core import FastHTML, Theme
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
 
 from akkudoktoreos.core.coreabc import get_config
 from akkudoktoreos.core.logabc import LOGGING_LEVELS
@@ -30,6 +33,7 @@ from akkudoktoreos.server.dash.context import (
     safe_asset_path,
 )
 from akkudoktoreos.server.dash.footer import Footer
+from akkudoktoreos.server.dash.guidedsetup import SetupError, setup_action, setup_state
 from akkudoktoreos.server.dash.plan import Plan
 from akkudoktoreos.server.dash.prediction import Prediction
 from akkudoktoreos.server.dash.profile import Profile
@@ -306,6 +310,7 @@ def get_eosdash(request: Request):  # type: ignore
             About(),
             Footer(*eos_server(), request.url.hostname or "localhost"),
             "/eosdash/footer",
+            links={"Guided setup": "eosdash/setup/"},
         ),
     )
 
@@ -446,6 +451,43 @@ def post_eosdash_profile(request: Request, data: dict):  # type: ignore
         Profile: The battery profile page component.
     """
     return Profile(*eos_server(), data)
+
+
+@app.get("/eosdash/setup/state")
+def get_guided_setup_state(step: str = "start") -> Response:
+    """Return the editable settings and review status for one setup step."""
+    try:
+        state = setup_state(*eos_server(), step)
+    except SetupError as exc:
+        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/eosdash/setup/action")
+async def post_guided_setup_action(request: Request) -> Response:
+    """Apply one setting or save the reviewed configuration."""
+    if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+        return JSONResponse({"error": "invalid"}, status_code=415)
+    try:
+        data = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "invalid"}, status_code=400)
+    try:
+        state = await run_in_threadpool(setup_action, *eos_server(), data)
+    except SetupError as exc:
+        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+    return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+setup_files = StaticFiles(directory=Path(__file__).parent / "dash/assets/setup")
+
+
+@app.get("/eosdash/setup/{asset:path}")
+async def get_guided_setup_asset(request: Request, asset: str) -> Response:
+    """Serve the standalone assistant and its assets under the same ingress prefix."""
+    return await setup_files.get_response(asset or "index.html", request.scope)
 
 
 @app.get("/eosdash/wizard")
