@@ -191,6 +191,27 @@ class TestSetupEntities:
         supervisor.return_value.status_code = 403
         assert setuphomeassistant.setup_entities() == []
 
+    @pytest.mark.parametrize(
+        ("unit", "state", "kind"),
+        [
+            ("Wh", "11", "positive_integer_wh"),
+            ("Wh", "0", "energy_wh"),
+            ("Wh", "12.5", "energy_wh"),
+            ("kW", "3", "number"),
+            ("%", "42", "number"),
+        ],
+    )
+    def test_numeric_config_types(self, supervisor: Mock, unit: str, state: str, kind: str) -> None:
+        """Only match whole positive Wh to integer capacities and unitless counts to limits."""
+        supervisor.return_value.json.return_value = [
+            {
+                "entity_id": "input_number.battery",
+                "state": state,
+                "attributes": {"min": 0, "step": 1, "unit_of_measurement": unit},
+            }
+        ]
+        assert setuphomeassistant.setup_entities()[0]["kind"] == kind
+
     def test_step_shares_catalog(
         self, supervisor: Mock, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
     ) -> None:

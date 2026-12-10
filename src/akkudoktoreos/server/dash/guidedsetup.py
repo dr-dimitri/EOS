@@ -49,6 +49,18 @@ _REVIEW_COUNTS = {
     "adapter.homeassistant.device_instruction_entity_ids",
     "adapter.homeassistant.config_entity_ids",
 }
+_DEVICE_GROUPS = ("batteries", "electric_vehicles", "inverters", "home_appliances")
+_MEASUREMENT_PROPERTIES = {
+    "measurement_key_soc_factor": "soc",
+    "measurement_key_temperature_degc": "temperature",
+    "measurement_key_charge_power_w": "power",
+    "measurement_key_discharge_power_w": "power",
+    "measurement_key_power_l1_w": "power",
+    "measurement_key_power_l2_w": "power",
+    "measurement_key_power_l3_w": "power",
+    "measurement_key_power_3_phase_sym_w": "power",
+    "measurement_key_full_charge_completed": "counter",
+}
 
 
 class SetupError(Exception):
@@ -112,6 +124,46 @@ def _config_target_type(config: dict[str, Any], path: str) -> str | None:
     return None
 
 
+def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
+    """Map each device's registered keys to their roles, omitting conflicting roles."""
+    roles: dict[str, set[str]] = {}
+    for group in _DEVICE_GROUPS:
+        for device_id, device in (devices.get(group) or {}).items():
+            if group == "home_appliances":
+                counters = (
+                    device.get("cycles_completed_measurement_key")
+                    or f"{device_id}.cycles_completed"
+                )
+                start = device.get("run_started_measurement_key") or f"{device_id}.run_started_at"
+                pairs = [(counters, "counter"), (start, "epoch")]
+            else:
+                pairs = [(device.get(prop), kind) for prop, kind in _MEASUREMENT_PROPERTIES.items()]
+            registered = set(device.get("measurement_keys") or [])
+            for key, kind in pairs:
+                if key in registered:
+                    roles.setdefault(key, set()).add(kind)
+    return {key: next(iter(kinds)) for key, kinds in roles.items() if len(kinds) == 1}
+
+
+def _device_target_paths(devices: dict[str, Any]) -> set[str]:
+    """Find energy, power and temperature settings of the configured devices."""
+    paths: set[str] = set()
+    for group in _DEVICE_GROUPS:
+        for device_id, device in (devices.get(group) or {}).items():
+            prefix = f"devices/{group}/{device_id}/"
+            for parent, settings in (
+                ("", device),
+                ("profile_adjustment/", device.get("profile_adjustment") or {}),
+            ):
+                for name in settings:
+                    if name.endswith(("_w", "_degc")) or name in {
+                        "nominal_capacity_wh",
+                        "consumption_wh",
+                    }:
+                        paths.add(prefix + parent + name)
+    return paths
+
+
 def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
     value = config_value(details, key)
     annotation = details[key]["type"]
@@ -161,9 +213,12 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
         field.update(widget=widget if hint else "list", shape=shape)
         if hint and hint.param_from:
             field["keys"] = config_value(details, hint.param_from) or []
+        if key == "adapter.homeassistant.device_measurement_entity_ids":
+            field["measurementKinds"] = _measurement_kinds(config["devices"])
         if key == "adapter.homeassistant.config_entity_ids":
             paths = {name.replace(".", "/") for step in WIZARD_STEPS for name in step.config_names}
             paths.update(value or {})
+            paths.update(_device_target_paths(config["devices"]))
             field["targetTypes"] = {
                 path: scalar_type
                 for path in sorted(paths)

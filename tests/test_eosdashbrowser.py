@@ -284,7 +284,9 @@ class TestEOSdashInBrowser:
             timezone = page.locator('[id="field-general.timezone_override"]')
             latitude.fill("51.222")
             timezone.fill("Europe/Vienna")
-            import_button = page.get_by_role("button", name="Standort aus Home Assistant übernehmen")
+            import_button = page.get_by_role(
+                "button", name="Standort aus Home Assistant übernehmen"
+            )
             page.on("dialog", lambda dialog: dialog.accept())
             import_button.click()
             expect(page.locator("#notice")).to_contain_text("konnte nicht übernommen werden")
@@ -306,7 +308,9 @@ class TestEOSdashInBrowser:
             expect(longitude).to_have_value("16.37")
             expect(timezone).to_have_value("Europe/Vienna")
             latitude.fill("48.2")
-            apply_latitude = latitude.locator("..").get_by_role("button", name="Änderung übernehmen")
+            apply_latitude = latitude.locator("..").get_by_role(
+                "button", name="Änderung übernehmen"
+            )
             expect(apply_latitude).to_be_visible()
 
     def test_guided_entity_search_matches_the_selected_purpose(
@@ -339,8 +343,17 @@ class TestEOSdashInBrowser:
                         "battery-full-charge-completed",
                         "dishwasher.cycles_completed",
                         "dishwasher.run_started_at",
+                        "custom-dishwasher-start",
                         "my_custom_measurement",
                     ],
+                    "measurementKinds": {
+                        "battery-soc-factor": "soc",
+                        "battery-power-l1-w": "power",
+                        "battery-full-charge-completed": "counter",
+                        "dishwasher.cycles_completed": "counter",
+                        "dishwasher.run_started_at": "epoch",
+                        "custom-dishwasher-start": "epoch",
+                    },
                 },
                 {
                     "key": prefix + "config_entity_ids",
@@ -372,7 +385,8 @@ class TestEOSdashInBrowser:
                 {"id": "counter.z4", "name": "Zyklen", "kind": "counter"},
                 {"id": "sensor.z5", "name": "Startzeit", "kind": "epoch"},
                 {"id": "input_boolean.z6", "name": "Debug", "kind": "boolean"},
-                {"id": "sensor.z7", "name": "Kapazität", "kind": "energy_wh"},
+                {"id": "sensor.z7", "name": "Kapazität", "kind": "positive_integer_wh"},
+                {"id": "sensor.z8", "name": "Bruchteile", "kind": "energy_wh"},
             ],
         }
         with chromium.new_page(locale="de-DE") as page:
@@ -418,6 +432,7 @@ class TestEOSdashInBrowser:
                 ("battery-full-charge-completed", "Zyklen"),
                 ("dishwasher.cycles_completed", "Zyklen"),
                 ("dishwasher.run_started_at", "Startzeit"),
+                ("custom_dishwasher_start", "Startzeit"),
             ):
                 mapping.get_by_label("EOS-Schlüssel").fill(key)
                 mapping.locator("summary").click()

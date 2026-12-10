@@ -8,24 +8,15 @@ const meterNames = {
 };
 
 const resultLimit = 8;
-const powerKeySuffixes = [
-  "-charge-power-w", "-discharge-power-w",
-  "-power-l1-w", "-power-l2-w", "-power-l3-w", "-power-3-phase-sym-w"
-];
-
-function measurementKind(key, registeredKeys) {
+function measurementKind(key, field) {
+  const registeredKeys = field.keys || [];
   if (!registeredKeys.includes(key)) {
     // The adapter accepts a legacy underscore alias only when it is unambiguous.
-    const aliases = registeredKeys.filter(registered => registered.replaceAll("-", "_") === key);
+    const aliases = [...new Set(registeredKeys)].filter(registered => registered.replaceAll("-", "_") === key);
     if (aliases.length !== 1) return null;
     key = aliases[0];
   }
-  if (key.endsWith("-soc-factor")) return "soc";
-  if (key.endsWith("-temperature-degc")) return "temperature";
-  if (powerKeySuffixes.some(suffix => key.endsWith(suffix))) return "power";
-  if (key.endsWith("-full-charge-completed") || key.endsWith(".cycles_completed")) return "counter";
-  if (key.endsWith(".run_started_at")) return "epoch";
-  return null;
+  return field.measurementKinds?.[key];
 }
 
 function relevantEntities(field, entities, targetKey) {
@@ -36,7 +27,7 @@ function relevantEntities(field, entities, targetKey) {
     return meters.sort((left, right) => Number(preferred(right)) - Number(preferred(left)));
   }
   if (role === "device_measurement_entity_ids") {
-    const kind = measurementKind(targetKey, field.keys || []);
+    const kind = measurementKind(targetKey, field);
     return kind ? entities.filter(entity => entity.kind === kind) : [];
   }
   if (role === "config_entity_ids") {
@@ -44,11 +35,17 @@ function relevantEntities(field, entities, targetKey) {
     if (type === "integer" || type === "number") {
       // The adapter writes the raw number, so match explicit physical units.
       if (/\/(nominal_capacity_wh|consumption_wh)$/.test(targetKey)) {
-        return entities.filter(entity => entity.kind === "energy_wh");
+        return entities.filter(entity => entity.kind === "positive_integer_wh" ||
+          (type === "number" && entity.kind === "energy_wh"));
       }
-      if (type === "number" && targetKey.endsWith("_w")) return entities.filter(entity => entity.kind === "power");
-      if (type === "number" && targetKey.endsWith("_degc")) return entities.filter(entity => entity.kind === "temperature");
-      if (type === "integer" && /^devices\/max_(batteries|inverters|electric_vehicles|home_appliances)$/.test(targetKey)) {
+      if (type === "number" && targetKey.endsWith("_w")) {
+        return entities.filter(entity => entity.kind === "power");
+      }
+      if (type === "number" && targetKey.endsWith("_degc")) {
+        return entities.filter(entity => entity.kind === "temperature");
+      }
+      const deviceLimit = /^devices\/max_(batteries|inverters|electric_vehicles|home_appliances)$/;
+      if (type === "integer" && deviceLimit.test(targetKey)) {
         return entities.filter(entity => entity.kind === "integer" || entity.kind === "counter");
       }
     }

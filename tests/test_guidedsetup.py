@@ -41,7 +41,6 @@ class TestGuidedSetup:
         }
         config["pvforecast"]["solcast"]["api_key"] = "private-api-key"
         paths = [
-            capacity,
             "server/verbose",
             "general/timezone_override",
             "general/timezone",
@@ -62,8 +61,52 @@ class TestGuidedSetup:
         assert types["server/verbose"] == "boolean"
         assert types["general/timezone_override"] == "text"
         assert types["general/latitude"] == "number"
-        assert all(path not in types for path in paths[3:])
+        assert all(path not in types for path in paths[2:])
         assert "private-api-key" not in json.dumps(state)
+
+    def test_measurement_roles_follow_configured_devices(
+        self, config: dict[str, Any], config_eos: ConfigEOS, api: Mock
+    ) -> None:
+        """Use the measurement's actual role even when its configured name is misleading."""
+        config_eos.merge_settings_from_dict(
+            {
+                "devices": {
+                    "batteries": {
+                        "bat1": {
+                            "full_charge_completion": "measurement",
+                            "full_charge_completed_measurement_key": "custom-battery-events",
+                            "profile_adjustment": {"nominal_capacity_wh": 3000},
+                        }
+                    },
+                    "home_appliances": {
+                        "washer": {
+                            "cycles_completed_measurement_key": "washer-soc-factor",
+                            "run_started_measurement_key": "washer-start",
+                        },
+                        "dryer": {},
+                        "unknown": {
+                            "cycles_completed_measurement_key": "shared-key",
+                            "run_started_measurement_key": "shared-key",
+                        },
+                    },
+                }
+            }
+        )
+        config.update(config_eos.model_dump(mode="json"))
+        state = setup_state("eos", 8503, "homeassistant")
+        field = next(
+            field
+            for field in state["fields"]
+            if field["key"].endswith(".device_measurement_entity_ids")
+        )
+        kinds = field["measurementKinds"]
+        assert kinds["bat1-soc-factor"] == "soc"
+        assert kinds["bat1-charge-power-w"] == "power"
+        assert kinds["bat1-temperature-degc"] == "temperature"
+        assert kinds["custom-battery-events"] == kinds["washer-soc-factor"] == "counter"
+        assert kinds["washer-start"] == kinds["dryer.run_started_at"] == "epoch"
+        assert kinds["dryer.cycles_completed"] == "counter"
+        assert "shared-key" not in kinds
 
     @pytest.mark.parametrize("available", [False, True])
     def test_location_import_availability(
@@ -108,7 +151,10 @@ class TestGuidedSetup:
         self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Preserve ID lookup when the connected EOS predates typed HA metadata."""
-        config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = ["sensor.meter", "light.porch"]
+        config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = [
+            "sensor.meter",
+            "light.porch",
+        ]
         monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
         state = setup_state("older-eos", 8503, "homeassistant")
         assert state["legacySensorIds"] == ["sensor.meter"]

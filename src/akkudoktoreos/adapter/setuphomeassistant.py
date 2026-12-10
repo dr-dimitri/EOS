@@ -101,6 +101,12 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
         return "text"
     unit = attributes.get("unit_of_measurement")
     device_class = attributes.get("device_class")
+    value = None
+    try:
+        if isinstance(state, str) and math.isfinite(parsed := float(state)):
+            value = parsed
+    except ValueError:
+        pass
     if (
         domain == "sensor"
         and unit == "kWh"
@@ -109,6 +115,8 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
     ):
         return "energy"
     if unit == "Wh" and device_class in (None, "energy", "energy_storage"):
+        if value is not None and value > 0 and value.is_integer():
+            return "positive_integer_wh"
         return "energy_wh"
     if unit == "W" and device_class in (None, "power"):
         return "power"
@@ -123,12 +131,6 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
         and words.intersection({"factor", "faktor", "ratio", "fraction"})
     ):
         return "soc"
-    value = None
-    try:
-        if isinstance(state, str) and math.isfinite(parsed := float(state)):
-            value = parsed
-    except ValueError:
-        pass
     if domain in {"sensor", "number", "input_number"} and value is not None:
         # HA timestamp sensors normally return ISO strings, whereas EOS reads
         # Unix seconds directly, including zero when the appliance is idle.
@@ -159,7 +161,7 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
             )
         ):
             return "counter"
-    if domain in {"number", "input_number"}:
+    if domain in {"number", "input_number"} and unit in (None, "", "1") and device_class is None:
         step = attributes.get("step")
         if (
             _integer_attribute(attributes.get("min"))
