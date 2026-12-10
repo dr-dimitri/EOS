@@ -192,6 +192,26 @@ class TestSetupEntities:
         assert setuphomeassistant.setup_entities() == []
 
     @pytest.mark.parametrize(
+        ("state", "compatible"),
+        [
+            ("0", True),
+            ("1", True),
+            ("0.755", True),
+            ("75", False),
+            ("-0.01", False),
+            ("nan", False),
+            ("inf", False),
+            ("unavailable", True),
+        ],
+    )
+    def test_soc_factor_range(self, supervisor: Mock, state: str, compatible: bool) -> None:
+        """Only offer known numeric SoC readings inside the interval EOS accepts."""
+        supervisor.return_value.json.return_value = [
+            {"entity_id": "sensor.battery_soc_factor", "state": state, "attributes": {}}
+        ]
+        assert (setuphomeassistant.setup_entities()[0]["kind"] == "soc") is compatible
+
+    @pytest.mark.parametrize(
         ("unit", "state", "kind"),
         [
             ("Wh", "11", "positive_integer_wh"),

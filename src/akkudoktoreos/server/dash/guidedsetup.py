@@ -90,38 +90,55 @@ def _request(
         raise SetupError("save_failed" if saving else "unavailable", 502) from error
 
 
-def _config_target_type(config: dict[str, Any], path: str) -> str | None:
-    """Find the declared scalar type of an existing writable adapter target."""
-    annotation: Any = ConfigEOS
-    value: Any = config
-    for key in path.strip("/").split("/"):
-        if not key or is_secret_key(key):
-            return None
-        if isinstance(value, dict) and key in value:
-            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-                field = annotation.model_fields.get(key)
-                if field is None or field.frozen or field.exclude:
-                    return None
-                annotation = field.annotation
-            elif get_origin(annotation) is dict and len(get_args(annotation)) == 2:
-                annotation = get_args(annotation)[1]
-            else:
-                return None
-            value = value[key]
-        elif isinstance(value, list) and get_origin(annotation) is list and get_args(annotation):
-            try:
-                value = value[int(key)]
-            except (ValueError, IndexError):
-                return None
-            annotation = get_args(annotation)[0]
-        else:
-            return None
+def _config_target_types(config: dict[str, Any], saved: dict[str, str]) -> dict[str, str]:
+    """Describe writable scalar fields of configured models, without exposing their values."""
+    scalar_types = {bool: "boolean", int: "integer", float: "number", str: "text"}
+    targets: dict[str, str] = {}
+    saved_entries: dict[str, set[str]] = {}
+    for path in saved:
+        parts = path.strip("/").split("/")
+        for i, key in enumerate(parts):
+            saved_entries.setdefault("/".join(parts[:i]), set()).add(key)
+
+    def visit(annotation: Any, value: Any, path: str) -> None:
         args = get_args(annotation)
         if len(args) == 2 and type(None) in args:
             annotation = next(arg for arg in args if arg is not type(None))
-    if isinstance(annotation, type):
-        return {bool: "boolean", int: "integer", float: "number", str: "text"}.get(annotation)
-    return None
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            if not isinstance(value, dict) or annotation.model_config.get("frozen"):
+                return
+            for name, field in annotation.model_fields.items():
+                if name in value and not (field.frozen or field.exclude or is_secret_key(name)):
+                    visit(field.annotation, value[name], f"{path}/{name}" if path else name)
+        elif isinstance(annotation, type) and annotation in scalar_types:
+            targets[path] = scalar_types[annotation]
+        elif get_origin(annotation) in (dict, list) and get_args(annotation):
+            entry_type = get_args(annotation)[-1]
+            model_entries = isinstance(entry_type, type) and issubclass(entry_type, BaseModel)
+            # Only model collections have declared fields to discover. For scalar
+            # collections, inspect just the entries the user has already mapped.
+            if get_origin(annotation) is dict and isinstance(value, dict):
+                keys = value.keys() if model_entries else saved_entries.get(path, set())
+                for key in keys:
+                    if key and "/" not in key and not is_secret_key(key) and key in value:
+                        visit(entry_type, value[key], f"{path}/{key}")
+            elif get_origin(annotation) is list and isinstance(value, list):
+                indices = saved_entries.get(path, set())
+                if model_entries:
+                    indices = indices.union(str(i) for i in range(len(value)))
+                for index in indices:
+                    try:
+                        entry = value[int(index)]
+                    except (IndexError, ValueError):
+                        continue
+                    visit(entry_type, entry, f"{path}/{index}")
+
+    visit(ConfigEOS, config, "")
+    for path in saved:
+        normalized = path.strip("/")
+        if normalized != path and normalized in targets:
+            targets[path] = targets[normalized]
+    return targets
 
 
 def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
@@ -143,25 +160,6 @@ def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
                 if key in registered:
                     roles.setdefault(key, set()).add(kind)
     return {key: next(iter(kinds)) for key, kinds in roles.items() if len(kinds) == 1}
-
-
-def _device_target_paths(devices: dict[str, Any]) -> set[str]:
-    """Find energy, power and temperature settings of the configured devices."""
-    paths: set[str] = set()
-    for group in _DEVICE_GROUPS:
-        for device_id, device in (devices.get(group) or {}).items():
-            prefix = f"devices/{group}/{device_id}/"
-            for parent, settings in (
-                ("", device),
-                ("profile_adjustment/", device.get("profile_adjustment") or {}),
-            ):
-                for name in settings:
-                    if name.endswith(("_w", "_degc")) or name in {
-                        "nominal_capacity_wh",
-                        "consumption_wh",
-                    }:
-                        paths.add(prefix + parent + name)
-    return paths
 
 
 def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
@@ -216,14 +214,7 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
         if key == "adapter.homeassistant.device_measurement_entity_ids":
             field["measurementKinds"] = _measurement_kinds(config["devices"])
         if key == "adapter.homeassistant.config_entity_ids":
-            paths = {name.replace(".", "/") for step in WIZARD_STEPS for name in step.config_names}
-            paths.update(value or {})
-            paths.update(_device_target_paths(config["devices"]))
-            field["targetTypes"] = {
-                path: scalar_type
-                for path in sorted(paths)
-                if (scalar_type := _config_target_type(config, path))
-            }
+            field["targetTypes"] = _config_target_types(config, value or {})
         if options:
             field["options"] = options
     elif annotation in {

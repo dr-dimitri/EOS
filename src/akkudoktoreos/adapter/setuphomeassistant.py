@@ -127,6 +127,7 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
     words = set(re.findall(r"[^\W_]+", f"{entity_id} {name}".casefold()))
     if (
         unit in (None, "", "1")
+        and (state in (None, "unknown", "unavailable") or (value is not None and 0 <= value <= 1))
         and ("soc" in words or "ladezustand" in words or {"state", "charge"} <= words)
         and words.intersection({"factor", "faktor", "ratio", "fraction"})
     ):

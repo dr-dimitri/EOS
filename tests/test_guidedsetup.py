@@ -34,10 +34,18 @@ class TestGuidedSetup:
     def test_config_mapping_only_exposes_existing_scalar_types(
         self, config: dict[str, Any], api: Mock
     ) -> None:
-        """Resolve a live device path while keeping secrets and read-only fields out."""
+        """Resolve new paths across device groups while excluding private and read-only data."""
         capacity = "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh"
         config["devices"]["batteries"] = {
             "bat1": {"profile_adjustment": {"nominal_capacity_wh": None}}
+        }
+        config["devices"]["heat_sources"] = {"heater": {"max_electric_power_w": 2000}}
+        mappings = config["adapter"]["homeassistant"]
+        private_map = "adapter/homeassistant/device_measurement_entity_ids"
+        mappings["device_measurement_entity_ids"] = {
+            "stored": "sensor.manual",
+            "another": "sensor.other",
+            "api_key": "sensor.manual",
         }
         config["pvforecast"]["solcast"]["api_key"] = "private-api-key"
         paths = [
@@ -48,8 +56,8 @@ class TestGuidedSetup:
             "devices/batteries/missing/profile_adjustment/nominal_capacity_wh",
             "devices/batteries",
         ]
-        config["adapter"]["homeassistant"]["config_entity_ids"] = dict.fromkeys(
-            paths, "sensor.manual"
+        mappings["config_entity_ids"] = dict.fromkeys(
+            [*paths, f"{private_map}/stored", f"{private_map}/api_key"], "sensor.manual"
         )
         state = setup_state("eos", 8503, "homeassistant")
         field = next(
@@ -58,6 +66,11 @@ class TestGuidedSetup:
         assert field["kind"] == "json"
         types = field["targetTypes"]
         assert types[capacity] == "integer"
+        assert types["devices/grid_connection/import_limit_w"] == "number"
+        assert types["devices/heat_sources/heater/max_electric_power_w"] == "number"
+        assert types[f"{private_map}/stored"] == "text"
+        assert f"{private_map}/another" not in types
+        assert f"{private_map}/api_key" not in types
         assert types["server/verbose"] == "boolean"
         assert types["general/timezone_override"] == "text"
         assert types["general/latitude"] == "number"
