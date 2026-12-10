@@ -130,8 +130,6 @@ class TestSetupEntities:
             ("input_boolean.charge_allowed", None, None, None, "boolean"),
             ("binary_sensor.connected", None, None, None, "boolean"),
             ("switch.charger", None, None, None, "boolean"),
-            ("input_select.mode", None, None, None, "text"),
-            ("input_text.label", None, None, None, "text"),
             ("sensor.unknown", None, None, None, "state"),
         ]
         payload = [
@@ -148,7 +146,12 @@ class TestSetupEntities:
             }
             for key, unit, device_class, state_class, kind in states
         ]
-        payload.extend([{"entity_id": "camera.garden"}, {"entity_id": "sensor.eos_plan"}])
+        payload.extend([
+            {"entity_id": "camera.garden"},
+            {"entity_id": "sensor.eos_plan"},
+            {"entity_id": "input_select.mode", "state": "on"},
+            {"entity_id": "input_text.label", "state": "Ready"},
+        ])
         supervisor.return_value.json.return_value = payload
         entities = setuphomeassistant.setup_entities()
         assert {entry["id"]: entry["kind"] for entry in entities} == {

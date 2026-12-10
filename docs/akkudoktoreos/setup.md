@@ -25,7 +25,8 @@ In the **Home Assistant** step, search suggestions by entity ID or friendly name
 readings, the assistant suggests cumulative energy sensors measured in kWh. Several meters can
 have the same unit, so check the name and direction before choosing one. For device readings,
 select the EOS measurement key first to get suggestions for that measurement. You can also enter
-an entity ID manually, for example when your sensor lacks metadata.
+an entity ID manually, for example when your sensor lacks metadata or you want a text helper
+to supply a setting such as a time zone.
 
 Choose **Apply change** to send a field to EOS. Changing steps or switching languages keeps
 edits in the open page. The final review links back to each topic, lists unapplied changes and

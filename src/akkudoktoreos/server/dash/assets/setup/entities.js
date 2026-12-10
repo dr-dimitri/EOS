@@ -53,7 +53,9 @@ function relevantEntities(field, entities, targetKey) {
         return entities.filter(entity => entity.kind === "integer" || entity.kind === "counter");
       }
     }
-    if (type === "boolean" || type === "text") return entities.filter(entity => entity.kind === type);
+    if (type === "boolean") return entities.filter(entity => entity.kind === "boolean");
+    // Text settings such as time zones have different value constraints.
+    // A selector's text type alone cannot establish compatibility.
     return [];
   }
   return (field.options || []).map(id => ({id, name: id}));

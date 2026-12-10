@@ -15,13 +15,9 @@ _CONFIG_DOMAINS = {
     "counter",
     "input_boolean",
     "input_number",
-    "input_select",
-    "input_text",
     "number",
-    "select",
     "sensor",
     "switch",
-    "text",
 }
 
 
@@ -95,8 +91,6 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
     domain = entity_id.partition(".")[0]
     if domain in {"binary_sensor", "input_boolean", "switch"}:
         return "boolean"
-    if domain in {"input_select", "input_text", "select", "text"}:
-        return "text"
     unit = attributes.get("unit_of_measurement")
     device_class = attributes.get("device_class")
     value = None

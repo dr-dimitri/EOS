@@ -362,6 +362,7 @@ class TestEOSdashInBrowser:
                     "value": {"server/verbose": "sensor.manual"},
                     "targetTypes": {
                         "server/verbose": "boolean",
+                        "general/timezone_override": "text",
                         "devices/max_batteries": "integer",
                         "devices/grid_connection/import_limit_w": "number",
                         "prediction/hours": "integer",
@@ -472,7 +473,7 @@ class TestEOSdashInBrowser:
             expect(setting.get_by_label("EOS-Schlüssel")).to_have_value(
                 "/devices/grid_connection/import_limit_w/"
             )
-            for path in ("prediction/hours", "custom/path"):
+            for path in ("general/timezone_override", "prediction/hours", "custom/path"):
                 setting.get_by_label("EOS-Schlüssel").fill(path)
                 setting.locator("summary").click()
                 expect(setting.locator("li button")).to_have_count(0)
