@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc7
+
+### Added
+
+- EOSdash has a separate guided setup in English and German. Work through one topic at a
+  time, revisit earlier steps to change settings, and review the configuration before saving.
+
 ## 0.4.0rc6
 
 ### Fixed
