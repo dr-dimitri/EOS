@@ -93,8 +93,6 @@ def _integer_attribute(value: object) -> TypeGuard[int | float]:
 def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> str:
     """Classify a scalar by the units EOS actually consumes from the raw state."""
     domain = entity_id.partition(".")[0]
-    if domain == "counter":
-        return "counter"
     if domain in {"binary_sensor", "input_boolean", "switch"}:
         return "boolean"
     if domain in {"input_select", "input_text", "select", "text"}:
@@ -107,6 +105,11 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
             value = parsed
     except ValueError:
         pass
+    unknown = state in (None, "unknown", "unavailable")
+    if domain == "counter":
+        if unknown or (value is not None and value >= 0 and value.is_integer()):
+            return "counter"
+        return "number"
     if (
         domain == "sensor"
         and unit == "kWh"
@@ -119,7 +122,7 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
             return "positive_integer_wh"
         return "energy_wh"
     if unit == "W" and device_class in (None, "power"):
-        return "power"
+        return "positive_power" if value is not None and value > 0 else "power"
     if unit in ("°C", "° C") and device_class in (None, "temperature"):
         return "temperature"
     # A battery percentage is not a factor. Only suggest an explicitly
@@ -127,7 +130,7 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
     words = set(re.findall(r"[^\W_]+", f"{entity_id} {name}".casefold()))
     if (
         unit in (None, "", "1")
-        and (state in (None, "unknown", "unavailable") or (value is not None and 0 <= value <= 1))
+        and (unknown or (value is not None and 0 <= value <= 1))
         and ("soc" in words or "ladezustand" in words or {"state", "charge"} <= words)
         and words.intersection({"factor", "faktor", "ratio", "fraction"})
     ):
@@ -163,12 +166,16 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
         ):
             return "counter"
     if domain in {"number", "input_number"} and unit in (None, "", "1") and device_class is None:
+        minimum = attributes.get("min")
         step = attributes.get("step")
         if (
-            _integer_attribute(attributes.get("min"))
+            _integer_attribute(minimum)
             and _integer_attribute(step)
             and step > 0
-            and (value is None or value.is_integer())
+            and (
+                (unknown and minimum >= 0)
+                or (value is not None and value >= 0 and value.is_integer())
+            )
         ):
             return "integer"
     if domain in {"number", "input_number"} or unit or value is not None:

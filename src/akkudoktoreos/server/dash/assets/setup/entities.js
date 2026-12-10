@@ -28,6 +28,9 @@ function relevantEntities(field, entities, targetKey) {
   }
   if (role === "device_measurement_entity_ids") {
     const kind = measurementKind(targetKey, field);
+    if (kind === "power") {
+      return entities.filter(entity => entity.kind === "power" || entity.kind === "positive_power");
+    }
     return kind ? entities.filter(entity => entity.kind === kind) : [];
   }
   if (role === "config_entity_ids") {
@@ -39,7 +42,7 @@ function relevantEntities(field, entities, targetKey) {
           (type === "number" && entity.kind === "energy_wh"));
       }
       if (type === "number" && targetKey.endsWith("_w")) {
-        return entities.filter(entity => entity.kind === "power");
+        return entities.filter(entity => entity.kind === "positive_power");
       }
       if (type === "number" && targetKey.endsWith("_degc")) {
         return entities.filter(entity => entity.kind === "temperature");

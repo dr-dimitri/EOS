@@ -363,6 +363,7 @@ class TestEOSdashInBrowser:
                     "targetTypes": {
                         "server/verbose": "boolean",
                         "devices/max_batteries": "integer",
+                        "devices/grid_connection/import_limit_w": "number",
                         "prediction/hours": "integer",
                         "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh": "integer",
                     },
@@ -387,6 +388,7 @@ class TestEOSdashInBrowser:
                 {"id": "input_boolean.z6", "name": "Debug", "kind": "boolean"},
                 {"id": "sensor.z7", "name": "Kapazität", "kind": "positive_integer_wh"},
                 {"id": "sensor.z8", "name": "Bruchteile", "kind": "energy_wh"},
+                {"id": "sensor.z9", "name": "Leistungsgrenze", "kind": "positive_power"},
             ],
         }
         with chromium.new_page(locale="de-DE") as page:
@@ -464,6 +466,9 @@ class TestEOSdashInBrowser:
             )
             setting.locator("summary").click()
             expect(setting.locator("li button")).to_have_text("Kapazitätsensor.z7")
+            setting.get_by_label("EOS-Schlüssel").fill("devices/grid_connection/import_limit_w")
+            setting.locator("summary").click()
+            expect(setting.locator("li button")).to_have_text("Leistungsgrenzesensor.z9")
             for path in ("prediction/hours", "custom/path"):
                 setting.get_by_label("EOS-Schlüssel").fill(path)
                 setting.locator("summary").click()

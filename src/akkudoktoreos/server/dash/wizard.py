@@ -305,7 +305,9 @@ def check_devices(config_details: dict[str, dict]) -> list[str]:
         ("electric_vehicles", "nominal_capacity_wh"),
         ("inverters", "nominal_power_w"),
     ):
-        devices = config_value(config_details, f"devices.{kind}") or {}
+        devices = config_value(config_details, f"devices.{kind}")
+        if not isinstance(devices, dict):
+            continue
         for device_id, device in devices.items():
             if isinstance(device, dict) and device.get(f"effective_{setting}") is None:
                 todo.append(

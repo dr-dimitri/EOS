@@ -182,11 +182,33 @@ class TestGuidedSetup:
         config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = [
             "sensor.meter",
             "light.porch",
+            None,
         ]
+        config["devices"]["batteries"] = [{"device_id": "legacy"}]
+        config["devices"]["inverters"] = {"missing": None}
+        config["devices"]["home_appliances"] = {
+            "washer": {
+                "cycles_completed_measurement_key": ["invalid"],
+                "measurement_keys": ["washer.run_started_at", {}],
+            },
+            "dryer": {"measurement_keys": "dryer.cycles_completed"},
+        }
+        config["devices"]["measurement_keys"] = ["washer.run_started_at", 1, None]
+        stored = {"legacy-soc-factor": "sensor.my_battery"}
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = stored
         monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
         state = setup_state("older-eos", 8503, "homeassistant")
         assert state["legacySensorIds"] == ["sensor.meter"]
         assert state["entities"] == []
+        field = next(
+            field
+            for field in state["fields"]
+            if field["key"].endswith(".device_measurement_entity_ids")
+        )
+        assert field["keys"] == ["washer.run_started_at"]
+        assert field["measurementKinds"] == {"washer.run_started_at": "epoch"}
+        assert field["value"] == stored
+        assert not field["readonly"]
         assert not setup_state("older-eos", 8503, "location")["canImportHomeLocation"]
 
     def test_unavailable_home_location_keeps_previous_settings(

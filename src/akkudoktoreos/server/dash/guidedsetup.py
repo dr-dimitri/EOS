@@ -144,11 +144,23 @@ def _config_target_types(config: dict[str, Any], saved: dict[str, str]) -> dict[
     return targets
 
 
+def _metadata_strings(value: object) -> list[str]:
+    """Keep usable identifiers from a remote list of measurement keys or entity IDs."""
+    if not isinstance(value, list):
+        return []
+    return [entry for entry in value if isinstance(entry, str) and entry]
+
+
 def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
     """Map each device's registered keys to their roles, omitting conflicting roles."""
     roles: dict[str, set[str]] = {}
     for group in _DEVICE_GROUPS:
-        for device_id, device in (devices.get(group) or {}).items():
+        members = devices.get(group)
+        if not isinstance(members, dict):
+            continue
+        for device_id, device in members.items():
+            if not isinstance(device, dict):
+                continue
             if group == "home_appliances":
                 counters = (
                     device.get("cycles_completed_measurement_key")
@@ -158,9 +170,9 @@ def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
                 pairs = [(counters, "counter"), (start, "epoch")]
             else:
                 pairs = [(device.get(prop), kind) for prop, kind in _MEASUREMENT_PROPERTIES.items()]
-            registered = set(device.get("measurement_keys") or [])
+            registered = set(_metadata_strings(device.get("measurement_keys")))
             for key, kind in pairs:
-                if key in registered:
+                if isinstance(key, str) and key in registered:
                     roles.setdefault(key, set()).add(kind)
     return {key: next(iter(kinds)) for key, kinds in roles.items() if len(kinds) == 1}
 
@@ -213,7 +225,7 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
         shape = "object" if "dict[" in annotation else "array"
         field.update(widget=widget if hint else "list", shape=shape)
         if hint and hint.param_from:
-            field["keys"] = config_value(details, hint.param_from) or []
+            field["keys"] = _metadata_strings(config_value(details, hint.param_from))
         if key == "adapter.homeassistant.device_measurement_entity_ids":
             field["measurementKinds"] = _measurement_kinds(config["devices"])
         if key == "adapter.homeassistant.config_entity_ids":
@@ -298,8 +310,10 @@ def _snapshot(
             if info.get("legacy"):
                 # Older EOS servers expose IDs without units or device classes.
                 # Keep the original meter lookup available as an explicit ID search.
-                ids = config_value(details, "adapter.homeassistant.homeassistant_entity_ids") or []
-                state["legacySensorIds"] = [id_ for id_ in ids if id_.startswith("sensor.")]
+                ids = config_value(details, "adapter.homeassistant.homeassistant_entity_ids")
+                state["legacySensorIds"] = [
+                    id_ for id_ in _metadata_strings(ids) if id_.startswith("sensor.")
+                ]
     if step.id == "finish":
         state["summary"] = _review(details)
     return state

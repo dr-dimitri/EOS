@@ -80,6 +80,8 @@ class TestSetupEntities:
         ("entity_id", "state", "attributes", "kind"),
         [
             ("counter.dishwasher", "unavailable", {}, "counter"),
+            ("counter.dishwasher", "-1", {}, "number"),
+            ("counter.dishwasher", "0", {}, "counter"),
             ("sensor.cycles_completed", "12", {}, "counter"),
             ("input_number.battery_full_charge_completed", "4.0", {}, "counter"),
             ("sensor.programs", "0", {"unit_of_measurement": "cycles"}, "counter"),
@@ -162,6 +164,8 @@ class TestSetupEntities:
             (0, 1, "7", "integer"),
             (1.0, 2.0, "unknown", "integer"),
             (-1, 0.1, "1", "number"),
+            (-5, 1, "-2", "number"),
+            (-5, 1, "unknown", "number"),
             (0.5, 1, "1.5", "number"),
             (0, 1, "0.5", "number"),
             (0, False, "1", "number"),
@@ -218,6 +222,9 @@ class TestSetupEntities:
             ("Wh", "0", "energy_wh"),
             ("Wh", "12.5", "energy_wh"),
             ("kW", "3", "number"),
+            ("W", "300", "positive_power"),
+            ("W", "-300", "power"),
+            ("W", "0", "power"),
             ("%", "42", "number"),
         ],
     )
