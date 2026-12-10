@@ -35,7 +35,8 @@
     "pendingDrafts": "Übernimm oder verwirf offene Änderungen vor dem Speichern.",
     "progress": "Fortschritt der Einrichtung",
     "skipToContent": "Zum aktuellen Schritt springen",
-    "close": "Schließen"
+    "close": "Schließen",
+    "entryCount": "Einträge: {count}"
   },
   "steps": {
     "start": {

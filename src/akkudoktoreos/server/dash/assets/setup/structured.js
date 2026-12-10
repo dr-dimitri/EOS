@@ -56,7 +56,7 @@ function updateProperty(record, path, value) {
   return {...record, [property]: value};
 }
 
-export function structuredEditor(field, currentValue, catalog, onChange) {
+export function structuredEditor(field, draftRows, catalog, onChange) {
   const device = Object.hasOwn(deviceColumns, field.key);
   const mapped = field.widget === "map";
   const indexed = device || mapped;
@@ -66,15 +66,15 @@ export function structuredEditor(field, currentValue, catalog, onChange) {
   const words = catalog.editor;
   const editor = document.createElement("div");
   editor.className = "setup-collection";
-  const rows = indexed
-    ? Object.entries(currentValue ?? {}).map(([key, data]) => ({key, data}))
-    : (currentValue ?? []).map(data => ({data}));
+  // Keep the editable rows until submission: two temporarily identical IDs
+  // cannot be represented in the object that the EOS API expects.
+  const rows = draftRows ?? (indexed
+    ? Object.entries(field.value ?? {}).map(([key, data]) => ({key, data}))
+    : (field.value ?? []).map(data => ({data})));
   const columns = device ? deviceColumns[field.key] : plane ? planeColumns : windowColumns;
 
   function emit() {
-    // Invalid duplicate keys must never overwrite another row in the submitted map.
-    if (indexed && new Set(rows.map(row => row.key)).size !== rows.length) return;
-    onChange(indexed ? Object.fromEntries(rows.map(row => [row.key, row.data])) : rows.map(row => row.data));
+    onChange(rows);
   }
 
   function validateKeys() {
@@ -139,5 +139,8 @@ export function structuredEditor(field, currentValue, catalog, onChange) {
     }));
   }
   draw();
-  return editor;
+  return {
+    control: editor,
+    value: () => indexed ? Object.fromEntries(rows.map(row => [row.key, row.data])) : rows.map(row => row.data)
+  };
 }

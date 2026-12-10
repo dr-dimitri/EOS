@@ -35,7 +35,8 @@
     "pendingDrafts": "Apply or discard your pending changes before saving.",
     "progress": "Setup progress",
     "skipToContent": "Skip to current step",
-    "close": "Close"
+    "close": "Close",
+    "entryCount": "Entries: {count}"
   },
   "steps": {
     "start": {

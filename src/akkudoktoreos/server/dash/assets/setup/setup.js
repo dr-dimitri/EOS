@@ -191,10 +191,10 @@ function fieldForm(field) {
     notice();
   }
   let control;
-  let structured = false;
+  let structured;
   if (!field.readonly && field.kind === "json" && !freeList) {
-    control = structuredEditor(field, draft ? draft.value : field.value, catalog, edit);
-    structured = Boolean(control);
+    structured = structuredEditor(field, draft?.value, catalog, edit);
+    control = structured?.control;
   }
   if (structured) {
     const heading = el("div", label.textContent, "field-title");
@@ -301,7 +301,7 @@ function fieldForm(field) {
   form.onsubmit = (event) => {
     event.preventDefault();
     if (busy || !drafts.has(field.key) || !form.reportValidity()) return;
-    let value = current;
+    let value = structured ? structured.value() : current;
     if (!structured) {
       if (value === "" && field.nullable) value = null;
       else if (freeList) value = current.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -362,6 +362,23 @@ function review() {
     link.className = "review-link";
     link.append(el("strong", stepTitle(item.id)), el("span", ui(item.pending ? "pending" : "ready"), "flag" + (item.pending ? " pending" : "")));
     li.append(link);
+    const values = el("dl", undefined, "review-values");
+    for (const entry of state.summary?.[item.id] || []) {
+      let shown;
+      if ("count" in entry) {
+        shown = ui("entryCount").replace("{count}", entry.count);
+      } else if (Array.isArray(entry.value)) {
+        shown = entry.value.map(optionLabel).join(", ");
+      } else if (typeof entry.value === "number") {
+        shown = new Intl.NumberFormat(language, {maximumFractionDigits: 8}).format(entry.value);
+      } else if (typeof entry.value === "boolean") {
+        shown = ui(entry.value ? "yes" : "no");
+      } else {
+        shown = optionLabel(entry.value);
+      }
+      values.append(el("dt", fieldLabel(entry.key)), el("dd", shown || ui("emptyOption")));
+    }
+    if (values.childElementCount) li.append(values);
     if (item.pending && catalog.steps[item.id].hint) li.append(el("p", catalog.steps[item.id].hint, "hint"));
     list.append(li);
   }

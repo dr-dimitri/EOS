@@ -31,6 +31,7 @@ class TestGuidedSetup:
     """Guided setup snapshots and authorized writes."""
 
     def test_selected_provider_and_secret(self, config: dict[str, Any], api: Mock) -> None:
+        """Only show the selected provider's fields and conceal stored credentials."""
         config["pvforecast"]["provider"] = "PVForecastSolcast"
         config["pvforecast"]["solcast"]["api_key"] = "private-api-key"
         snapshot = setup_state("eos", 8503, "pv")
@@ -58,12 +59,14 @@ class TestGuidedSetup:
     def test_field_widgets(
         self, api: Mock, step: str, key: str, kind: str, shape: str | None
     ) -> None:
+        """Return the appropriate input kind for each setting's type."""
         snapshot = setup_state("eos", 8503, step)
         field = next(field for field in snapshot["fields"] if field["key"] == key)
         assert field["kind"] == kind
         assert field.get("shape") == shape
 
     def test_update_refreshes_provider_fields(self, config: dict[str, Any], api: Mock) -> None:
+        """Changing providers immediately exposes the newly applicable settings."""
         changed = {
             **config,
             "pvforecast": {**config["pvforecast"], "provider": "PVForecastSolcast"},
@@ -98,11 +101,13 @@ class TestGuidedSetup:
         ],
     )
     def test_invalid_input_never_writes(self, api: Mock, data: dict[str, Any]) -> None:
+        """Reject unknown fields and actions outside the active step."""
         with pytest.raises(SetupError, match="invalid"):
             setup_action("eos", 8503, data)
         assert all(call.args[0] == "GET" for call in api.call_args_list)
 
     def test_mask_is_not_written(self, api: Mock, config: dict[str, Any]) -> None:
+        """Leave the stored secret intact when a client submits its mask."""
         config["pvforecast"]["provider"] = "PVForecastSolcast"
         setup_action(
             "eos",
@@ -113,16 +118,55 @@ class TestGuidedSetup:
         assert api.call_args.args[0] == "GET"
 
     def test_finish_saves_to_file(self, api: Mock) -> None:
+        """Persist the completed configuration using the EOS file endpoint."""
         assert setup_action("eos", 8503, {"step": "finish", "action": "save"})["step"] == "finish"
         api.assert_called_once_with("PUT", "http://eos:8503/v1/config/file", json=None, timeout=10)
 
+    def test_finish_reviews_current_settings_and_only_counts_entities(
+        self, api: Mock, config: dict[str, Any]
+    ) -> None:
+        """Show live configuration values in the review and keep credentials and IDs private."""
+        config["general"]["latitude"] = 48.123
+        config["prediction"]["hours"] = 72
+        config["pvforecast"]["provider"] = "PVForecastHomeAssistant"
+        config["pvforecast"]["homeassistant"].update(
+            base_url="https://private-home.example",
+            token="private-token",
+            entity_id="sensor.private",
+        )
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = {
+            "private-soc-factor": "sensor.private"
+        }
+        config["devices"]["batteries"] = {"private-unit": {"device_id": "private-unit"}}
+        config["load"]["provider"] = "LoadImport"
+        config["load"]["loadimport"].update(
+            import_file_path="/private/forecast", import_json="private-data"
+        )
+
+        assert "summary" not in setup_state("eos", 8503, "location")
+        snapshot = setup_state("eos", 8503, "finish")
+        summary = snapshot["summary"]
+        assert set(summary) == {s["id"] for s in snapshot["steps"]} - {"start", "finish"}
+        assert all(summary.values())
+        assert {"key": "general.latitude", "value": 48.123} in summary["location"]
+        assert {"key": "prediction.hours", "value": 72} in summary["horizon"]
+        assert {"key": "pvforecast.provider", "value": "PVForecastHomeAssistant"} in summary["pv"]
+        assert {"key": "devices.batteries", "count": 1} in summary["devices"]
+        assert {
+            "key": "adapter.homeassistant.device_measurement_entity_ids",
+            "count": 1,
+        } in summary["homeassistant"]
+        assert "private" not in json.dumps(summary)
+
     def test_unavailable_eos(self, api: Mock) -> None:
+        """Report a translatable error when the configuration server is unreachable."""
         api.side_effect = requests.ConnectionError("Connection refused")
         with pytest.raises(SetupError, match="unavailable") as error:
             setup_state("eos", 8503, "location")
         assert error.value.status_code == 502
 
     def test_incomplete_snapshot_prevents_writes(self, api: Mock) -> None:
+        """Reject updates when EOS has only returned a partial configuration."""
         api.return_value.json.return_value = {"general": {}}
         with pytest.raises(SetupError, match="unavailable"):
             setup_action(
@@ -134,6 +178,7 @@ class TestGuidedSetup:
         assert api.call_args.args[0] == "GET"
 
     def test_invalid_value_redacts_api_detail(self, api: Mock) -> None:
+        """Keep submitted values and upstream validation details out of error responses."""
         api.side_effect = [api.return_value, Mock(status_code=422, text="submitted private value")]
         with pytest.raises(SetupError, match="^invalid$") as error:
             setup_action(
@@ -207,11 +252,13 @@ class TestGuidedSetupCatalogs:
     """Every published language can render every supported setup field and step."""
 
     def test_complete_translations(self) -> None:
+        """Require complete strings in every language for all steps and conditional fields."""
         from importlib.resources import files
 
         from akkudoktoreos.server.dash.wizard import WIZARD_STEPS
 
         def translation_keys(node: dict[str, Any]) -> set[tuple[str, ...]]:
+            """Return all translation key paths in the catalog."""
             keys: set[tuple[str, ...]] = set()
             for key, value in node.items():
                 if isinstance(value, dict):
@@ -244,6 +291,7 @@ class TestGuidedSetupRoutes:
     def test_ingress_navigation_and_actions(
         self, api: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        """Follow the setup link through Home Assistant ingress and reject non-JSON writes."""
         from urllib.parse import urljoin
 
         from bs4 import BeautifulSoup

@@ -19,11 +19,42 @@ from akkudoktoreos.server.dash.wizard import (
 )
 from akkudoktoreos.server.rest.secrets import is_masked, is_secret_key
 
+# Only these settings may be repeated on the final review screen. Detailed
+# configuration, especially connection settings, stays on its own step.
+_REVIEW_VALUES = {
+    "general.latitude",
+    "general.longitude",
+    "prediction.hours",
+    "optimization.horizon_hours",
+    "ems.mode",
+    "pvforecast.provider",
+    "weather.provider",
+    "elecprice.provider",
+    "elecfee.provider",
+    "feedintariff.provider",
+    "load.provider",
+    "load.loadakkudoktor.loadakkudoktor_year_energy_kwh",
+    "adapter.provider",
+    "optimization.measurement_max_age_seconds",
+}
+_REVIEW_COUNTS = {
+    "devices.batteries",
+    "devices.inverters",
+    "devices.electric_vehicles",
+    "devices.home_appliances",
+    "pvforecast.planes",
+    "measurement.load_emr_keys",
+    "adapter.homeassistant.device_measurement_entity_ids",
+    "adapter.homeassistant.device_instruction_entity_ids",
+    "adapter.homeassistant.config_entity_ids",
+}
+
 
 class SetupError(Exception):
     """A setup failure with a translatable code safe to send to the browser."""
 
     def __init__(self, code: str, status_code: int) -> None:
+        """Associate the translated error code with its HTTP response status."""
         super().__init__(code)
         self.code = code
         self.status_code = status_code
@@ -107,6 +138,20 @@ def _field(key: str, details: dict[str, dict]) -> dict[str, Any]:
     return field
 
 
+def _review(details: dict[str, dict]) -> dict[str, list[dict[str, Any]]]:
+    """Summarize visible settings and count collections without exposing their entries."""
+    summary: dict[str, list[dict[str, Any]]] = {}
+    for step in WIZARD_STEPS[1:-1]:
+        entries = []
+        for key in step_config_names(step, details):
+            if key in _REVIEW_VALUES:
+                entries.append({"key": key, "value": config_value(details, key)})
+            elif key in _REVIEW_COUNTS:
+                entries.append({"key": key, "count": len(config_value(details, key) or [])})
+        summary[step.id] = entries
+    return summary
+
+
 def _snapshot(config: dict[str, Any], step: WizardStep) -> dict[str, Any]:
     # create_config_details uses a display placeholder for absent fields. Never
     # offer that placeholder as an editable value after an incomplete response.
@@ -121,13 +166,16 @@ def _snapshot(config: dict[str, Any], step: WizardStep) -> dict[str, Any]:
     names = step_config_names(step, details)
     if any(get_nested_value(config, name.split("."), missing) is missing for name in names):
         raise SetupError("unavailable", 502)
-    return {
+    state: dict[str, Any] = {
         "step": step.id,
         "steps": [
             {"id": item.id, "pending": bool(step_todo(item, details))} for item in WIZARD_STEPS
         ],
         "fields": [_field(name, details) for name in names],
     }
+    if step.id == "finish":
+        state["summary"] = _review(details)
+    return state
 
 
 def setup_state(eos_host: str, eos_port: str | int, step: str = "start") -> dict[str, Any]:
