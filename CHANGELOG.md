@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc10
+
+### Fixed
+
+- After an update, guided setup loads the matching JavaScript, styles and translations
+  instead of mixing the new interface with files cached from the previous release.
+
 ## 0.4.0rc9
 
 ### Changed
