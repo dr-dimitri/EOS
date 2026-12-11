@@ -8,7 +8,7 @@
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
     },
-    "version": "v0.4.0rc10"
+    "version": "v0.4.0rc11"
   },
   "paths": {
     "/v1/measurement/battery-capacity/{battery_id}": {
@@ -1302,6 +1302,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/adapter/homeassistant/setup/suggestions": {
+      "get": {
+        "tags": [
+          "adapter"
+        ],
+        "summary": "Fastapi Homeassistant Setup Suggestions Get",
+        "description": "Read Home Assistant setup suggestions without changing the EOS configuration.",
+        "operationId": "fastapi_homeassistant_setup_suggestions_get_v1_adapter_homeassistant_setup_suggestions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeAssistantSetupSuggestions"
                 }
               }
             }
@@ -12345,6 +12367,54 @@
         "title": "HomeAssistantSetupInfo",
         "description": "Setup capabilities of the Home Assistant installation connected to EOS."
       },
+      "HomeAssistantSetupSuggestions": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "coordinates": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinates"
+          },
+          "meters": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Meters"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/SetupDevice"
+            },
+            "type": "array",
+            "title": "Devices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "coordinates",
+          "meters",
+          "devices"
+        ],
+        "title": "HomeAssistantSetupSuggestions",
+        "description": "Read-only suggestions collected from Home Assistant for the guided setup."
+      },
       "HourlyAppliance-Input": {
         "properties": {
           "device_id": {
@@ -18792,6 +18862,28 @@
         "type": "object",
         "title": "SettingsEOS",
         "description": "Settings for all EOS.\n\nOnly used to update the configuration with specific settings."
+      },
+      "SetupDevice": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/SetupEntity"
+            },
+            "type": "array",
+            "title": "Entities"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "entities"
+        ],
+        "title": "SetupDevice",
+        "description": "Registered Home Assistant device with its usable measurement entities."
       },
       "SetupEntity": {
         "properties": {

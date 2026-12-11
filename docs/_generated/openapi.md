@@ -1,6 +1,6 @@
 # Akkudoktor-EOS
 
-**Version**: `v0.4.0rc10`
+**Version**: `v0.4.0rc11`
 
 <!-- pyml disable line-length -->
 **Description**: This project provides a comprehensive solution for simulating and optimizing an energy system based on renewable energy sources. With a focus on photovoltaic (PV) systems, battery storage (batteries), load management (consumer requirements), heat pumps, electric vehicles, and consideration of electricity price data, this system enables forecasting and optimization of energy flow and costs over a specified period.
@@ -267,6 +267,28 @@ Report add-on availability and optionally list entity metadata for setup.
 - **200**: Successful Response
 
 - **422**: Validation Error
+
+---
+
+## GET /v1/adapter/homeassistant/setup/suggestions
+
+<!-- pyml disable line-length -->
+**Links**: [local](http://localhost:8503/docs#/default/fastapi_homeassistant_setup_suggestions_get_v1_adapter_homeassistant_setup_suggestions_get), [eos](https://petstore3.swagger.io/?url=https://raw.githubusercontent.com/Akkudoktor-EOS/EOS/refs/heads/main/openapi.json#/default/fastapi_homeassistant_setup_suggestions_get_v1_adapter_homeassistant_setup_suggestions_get)
+<!-- pyml enable line-length -->
+
+Fastapi Homeassistant Setup Suggestions Get
+
+<!-- pyml disable line-length -->
+```python
+"""
+Read Home Assistant setup suggestions without changing the EOS configuration.
+"""
+```
+<!-- pyml enable line-length -->
+
+**Responses**:
+
+- **200**: Successful Response
 
 ---
 

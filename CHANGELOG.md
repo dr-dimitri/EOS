@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc11
+
+### Added
+
+- Guided setup can suggest the home location, energy meters, and device readings from
+  Home Assistant. Review and edit the proposals before applying them.
+
 ## 0.4.0rc10
 
 ### Fixed
