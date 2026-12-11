@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc9
+
+### Changed
+
+- Guided setup lets you combine the Home Assistant entity type filter with a search by
+  name or ID. Selected entities are shown as read-only values with a remove button.
+
+### Fixed
+
+- Removed Home Assistant entity mappings stay removed when EOS reloads its configuration.
+
 ## 0.4.0rc8
 
 ### Added
