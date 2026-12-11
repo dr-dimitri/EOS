@@ -1,6 +1,7 @@
 """Tests for the data and editing interface of the guided setup."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -8,9 +9,15 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from akkudoktoreos.config.config import ConfigEOS
+from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupSuggestions
+from akkudoktoreos.config.config import ConfigEOS, GeneralSettings
 from akkudoktoreos.server.dash import guidedsetup
-from akkudoktoreos.server.dash.guidedsetup import SetupError, setup_action, setup_state
+from akkudoktoreos.server.dash.guidedsetup import (
+    SetupError,
+    setup_action,
+    setup_state,
+    setup_suggestions,
+)
 
 
 @pytest.fixture
@@ -482,6 +489,196 @@ class TestGuidedSetup:
         assert plane_value[0]["name"] == "west"
 
 
+class TestGuidedSetupSuggestions:
+    """Editable proposals from Home Assistant that preserve the EOS configuration."""
+
+    @pytest.fixture
+    def suggestions_response(self, monkeypatch: pytest.MonkeyPatch) -> Mock:
+        """Stub the discovery endpoint separately from the configuration endpoint."""
+        discovery = Mock(return_value=Mock(status_code=200))
+        monkeypatch.setattr(guidedsetup.requests, "get", discovery)
+        return discovery
+
+    @pytest.mark.parametrize("custom_location", [False, True])
+    def test_suggest_from_connected_home_assistant(
+        self,
+        api: Mock,
+        config: dict[str, Any],
+        suggestions_response: Mock,
+        custom_location: bool,
+    ) -> None:
+        """Respect a saved meter and custom coordinates while suggesting compatible defaults."""
+        config["general"].update(
+            latitude=-33.869
+            if custom_location
+            else GeneralSettings.model_fields["latitude"].default,
+            longitude=GeneralSettings.model_fields["longitude"].default,
+        )
+        config["adapter"]["homeassistant"].update(
+            grid_import_emr_entity_ids=["sensor.configured_grid"], grid_export_emr_entity_ids=None
+        )
+        original = deepcopy(config)
+        home: HomeAssistantSetupSuggestions = {
+            "available": True,
+            "coordinates": {"latitude": 0.0, "longitude": 8.0},
+            "meters": {
+                "grid_import": ["sensor.other_grid"],
+                "grid_export": [
+                    "sensor.export",
+                    "sensor.configured_grid",
+                    "sensor.eos_plan",
+                    "sensor.export",
+                    "missing_id",
+                ],
+                "battery": ["sensor.other"],
+            },
+            "devices": [],
+        }
+        suggestions_response.return_value.json.return_value = home
+
+        result = setup_suggestions("remote-eos", 8503)
+
+        meter = "adapter.homeassistant.grid_export_emr_entity_ids"
+        expected: dict[str, tuple[str, float | list[str]]] = {
+            meter: ("homeassistant", ["sensor.export"])
+        }
+        if not custom_location:
+            expected.update(
+                {"general.latitude": ("location", 0.0), "general.longitude": ("location", 8.0)}
+            )
+        assert result["available"] is True
+        assert {
+            suggestion["key"]: (suggestion["step"], suggestion["value"])
+            for suggestion in result["suggestions"]
+        } == expected
+        assert {
+            suggestion["key"]: suggestion["expectedValue"] for suggestion in result["suggestions"]
+        } == {key: guidedsetup.get_nested_value(original, key.split(".")) for key in expected}
+        suggestions_response.assert_called_once_with(
+            "http://remote-eos:8503/v1/adapter/homeassistant/setup/suggestions", timeout=30
+        )
+        api.assert_called_once_with(
+            "GET", "http://remote-eos:8503/v1/config", json=None, timeout=10
+        )
+        assert config == original
+
+    def test_suggest_only_unambiguous_registered_device_measurements(
+        self, api: Mock, config: dict[str, Any], suggestions_response: Mock
+    ) -> None:
+        """Add unique readings and preserve aliases, ambiguous matches and directional inputs."""
+        config["devices"]["batteries"] = {
+            "home-battery": {
+                "measurement_keys": ["home-battery-soc", "home-battery-temp", "home-battery-power"],
+                "measurement_key_soc_factor": "home-battery-soc",
+                "measurement_key_temperature_degc": "home-battery-temp",
+                "measurement_key_charge_power_w": "home-battery-power",
+            },
+            "shed-battery": {
+                "measurement_keys": ["shed-battery-soc"],
+                "measurement_key_soc_factor": "shed-battery-soc",
+            },
+            "other-battery": {
+                "measurement_keys": ["other-battery-soc"],
+                "measurement_key_soc_factor": "other-battery-soc",
+            },
+        }
+        saved = {"home_battery_soc": "sensor.manual_soc"}
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = saved
+        home: HomeAssistantSetupSuggestions = {
+            "available": True,
+            "coordinates": None,
+            "meters": {},
+            "devices": [
+                {
+                    "name": "Home Battery",
+                    "entities": [
+                        {"id": "sensor.soc", "name": "SoC", "kind": "soc"},
+                        {"id": "sensor.temp", "name": "Temperature", "kind": "temperature"},
+                        {"id": "sensor.power", "name": "Power", "kind": "power"},
+                    ],
+                },
+                {
+                    "name": "Shed Battery",
+                    "entities": [{"id": "sensor.shed_soc", "name": "Shed SoC", "kind": "soc"}],
+                },
+                {
+                    "name": "Other Battery",
+                    "entities": [
+                        {"id": "sensor.factor1", "name": "Factor 1", "kind": "soc"},
+                        {"id": "sensor.factor2", "name": "Factor 2", "kind": "soc"},
+                    ],
+                },
+            ],
+        }
+        suggestions_response.return_value.json.return_value = home
+
+        assert setup_suggestions("remote-eos", 8503)["suggestions"] == [
+            {
+                "step": "homeassistant",
+                "key": "adapter.homeassistant.device_measurement_entity_ids",
+                "expectedValue": saved,
+                "value": {
+                    **saved,
+                    "home-battery-temp": "sensor.temp",
+                    "shed-battery-soc": "sensor.shed_soc",
+                },
+            }
+        ]
+        assert saved == {"home_battery_soc": "sensor.manual_soc"}
+        assert api.call_count == 1 and api.call_args.args[0] == "GET"
+
+    @pytest.mark.parametrize("concurrent_change", [False, True])
+    def test_apply_suggestion_checks_saved_mapping(
+        self, api: Mock, config: dict[str, Any], concurrent_change: bool
+    ) -> None:
+        """Reject confirmation when a saved field changed after discovery."""
+        field = "device_measurement_entity_ids"
+        old = {"battery-soc": "sensor.old"}
+        config["adapter"]["homeassistant"][field] = (
+            {"battery-soc": "sensor.newer"} if concurrent_change else old
+        )
+        proposed = {**old, "battery-temp": "sensor.suggested"}
+        action = {
+            "action": "update",
+            "step": "homeassistant",
+            "key": f"adapter.homeassistant.{field}",
+            "expectedValue": old,
+            "value": proposed,
+        }
+
+        if concurrent_change:
+            with pytest.raises(SetupError, match="suggestion_conflict") as error:
+                setup_action("eos", 8503, action)
+            assert error.value.status_code == 409
+            api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+        else:
+            setup_action("eos", 8503, action)
+            api.assert_called_with(
+                "PUT",
+                f"http://eos:8503/v1/config/adapter/homeassistant/{field}",
+                json=proposed,
+                timeout=10,
+            )
+
+    @pytest.mark.parametrize("status", [200, 404])
+    def test_suggestions_unavailable(
+        self, api: Mock, suggestions_response: Mock, status: int
+    ) -> None:
+        """Leave manual setup available for disconnected Home Assistant and older EOS versions."""
+        suggestions_response.return_value.status_code = status
+        suggestions_response.return_value.json.return_value = {
+            "available": False,
+            "coordinates": None,
+            "meters": {},
+            "devices": [],
+        }
+        if status == 404:
+            suggestions_response.return_value.raise_for_status.side_effect = requests.HTTPError()
+
+        assert setup_suggestions("remote-eos", 8503) == {"available": False, "suggestions": []}
+        api.assert_not_called()
+
+
 class TestGuidedSetupCatalogs:
     """Every published language can render every supported setup field and step."""
 
@@ -584,6 +781,12 @@ class TestGuidedSetupRoutes:
         assert snapshot.json()["step"] == "location"
         assert snapshot.headers["Cache-Control"] == "no-store"
         call_count = api.call_count
+        monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
+        suggestions = client.get("/eosdash/setup/suggestions")
+        assert suggestions.status_code == 200
+        assert suggestions.json() == {"available": False, "suggestions": []}
+        assert suggestions.headers["Cache-Control"] == "no-store"
+        assert api.call_count == call_count
         rejected = client.post("/eosdash/setup/action", data={"action": "save", "step": "finish"})
         assert rejected.status_code == 415
         assert api.call_count == call_count

@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING, Any, Iterator, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, ConsoleMessage, Page
+    from playwright.sync_api import Browser, ConsoleMessage, Page, Route
 
 pytestmark = pytest.mark.browser
 
@@ -265,6 +265,141 @@ class TestEOSdashInBrowser:
         dash.page.wait_for_selector(f"{planes} >> text=1 item")
         assert dash.page.locator("#wizard[hx-vals*='\"pv\"']").count() == 1
         assert dash.errors == []
+
+    def test_guided_setup_reviews_automatic_preselection_before_applying(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Show progress, preserve manual edits, and prefill values as editable drafts."""
+        from playwright.sync_api import expect
+
+        import_key = "adapter.homeassistant.grid_import_emr_entity_ids"
+        export_key = "adapter.homeassistant.grid_export_emr_entity_ids"
+        mapping_key = "adapter.homeassistant.device_measurement_entity_ids"
+        existing_mapping = {"battery-temperature": "sensor.temperature"}
+        fields: dict[str, list[dict[str, Any]]] = {
+            "start": [],
+            "location": [
+                {"key": "general.latitude", "kind": "number", "value": None},
+                {"key": "general.longitude", "kind": "number", "value": None},
+            ],
+            "homeassistant": [
+                {"key": import_key, "kind": "multiselect", "value": []},
+                {"key": export_key, "kind": "multiselect", "value": []},
+                {"key": mapping_key, "kind": "json", "widget": "map", "value": existing_mapping},
+            ],
+            "finish": [],
+        }
+        suggestions: list[dict[str, Any]] = [
+            {"step": "location", "key": "general.latitude", "value": 0, "expectedValue": None},
+            {"step": "location", "key": "general.longitude", "value": 16.37, "expectedValue": None},
+            {
+                "step": "homeassistant",
+                "key": import_key,
+                "value": ["sensor.import"],
+                "expectedValue": [],
+            },
+            {
+                "step": "homeassistant",
+                "key": export_key,
+                "value": ["sensor.export"],
+                "expectedValue": [],
+            },
+            {
+                "step": "homeassistant",
+                "key": mapping_key,
+                "value": {**existing_mapping, "battery-soc-factor": "sensor.soc"},
+                "expectedValue": existing_mapping,
+            },
+        ]
+        responses = iter([{"available": False}, {"available": True, "suggestions": suggestions}])
+        writes: list[object] = []
+
+        def route_state(route: Route) -> None:
+            step = parse_qs(urlsplit(route.request.url).query)["step"][0]
+            route.fulfill(
+                json={
+                    "step": step,
+                    "steps": [{"id": key, "pending": False} for key in fields],
+                    "fields": fields[step],
+                }
+            )
+
+        with chromium.new_page(locale="de-DE") as page:
+
+            def route_suggestions(route: Route) -> None:
+                expect(page.locator("#step")).to_have_attribute("aria-busy", "true")
+                expect(page.locator("#notice .setup-spinner")).to_be_visible()
+                route.fulfill(json=next(responses))
+
+            def route_action(route: Route) -> None:
+                writes.append(route.request.post_data_json)
+                route.fulfill(status=409, json={"error": "suggestion_conflict"})
+
+            page.route("**/setup/state?*", route_state)
+            page.route("**/setup/suggestions", route_suggestions)
+            page.route("**/setup/action", route_action)
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#homeassistant")
+
+            exports = page.locator("form").filter(has=page.locator(f'[id="field-{export_key}"]'))
+            exports.locator("summary").click()
+            exports.get_by_label("Entitäts-ID manuell eingeben").fill("sensor.keep")
+            exports.get_by_role("button", name="Entität hinzufügen").click()
+            navigation = page.locator("#navigation")
+            navigation.get_by_role("link", name="Willkommen").click()
+
+            automatic = page.get_by_role("button", name="Automatische Vorauswahl")
+            automatic.click()
+            expect(page.locator("#notice")).to_contain_text("konnten nicht geladen werden")
+            automatic.click()
+            review = page.get_by_role("region", name="Vorauswahl prüfen")
+            expect(review).to_contain_text("Kontrolliere die vorgeschlagenen Werte")
+            expect(page.locator("#notice .setup-spinner")).to_have_count(0)
+            expect(page.locator("#step")).to_have_attribute("aria-busy", "false")
+            review.get_by_role("link", name="Standort").click()
+            latitude = page.get_by_label("Breitengrad (°)", exact=True)
+            longitude = page.get_by_label("Längengrad (°)", exact=True)
+            expect(latitude).to_have_value("0")
+            expect(longitude).to_have_value("16.37")
+            location_source = longitude.locator("..").get_by_text(
+                "Vorschlag aus dem Standort in Home Assistant."
+            )
+            expect(location_source).to_be_visible()
+            longitude.fill("17.2")
+            expect(location_source).to_have_count(0)
+            navigation.get_by_role("link", name="Home Assistant").click()
+            expect(page.locator(f'[id="field-{import_key}"]')).to_contain_text("sensor.import")
+            mapping = page.locator(f'[id="field-{mapping_key}"]')
+            suggested_row = mapping.locator("fieldset").filter(has_text="sensor.soc")
+            saved_row = mapping.locator("fieldset").filter(has_text="sensor.temperature")
+            expect(
+                page.get_by_text("Vorschlag aus dem Energie-Dashboard in Home Assistant.")
+            ).to_be_visible()
+            device_source = "Vorschlag aus dem Geräteregister in Home Assistant."
+            expect(suggested_row.get_by_text(device_source)).to_be_visible()
+            expect(saved_row.get_by_text(device_source)).to_have_count(0)
+            suggested_row.get_by_label("EOS-Schlüssel").fill("edited-soc-factor")
+            expect(suggested_row.get_by_text(device_source)).to_have_count(0)
+            expect(exports.locator(".selected-entity")).to_have_count(1)
+            expect(exports.locator(".selected-entity")).to_contain_text("sensor.keep")
+            assert writes == []
+
+            navigation.get_by_role("link", name="Standort").click()
+            expect(longitude).to_have_value("17.2")
+            expect(location_source).to_have_count(0)
+            longitude_form = longitude.locator("..")
+            with page.expect_request("**/setup/action") as submitted:
+                longitude_form.get_by_role("button", name="Änderung übernehmen").click()
+            assert submitted.value.post_data_json == {
+                "action": "update",
+                "step": "location",
+                "key": "general.longitude",
+                "value": 17.2,
+                "expectedValue": None,
+            }
+            expect(longitude_form.get_by_role("status")).to_contain_text(
+                "wurde inzwischen geändert"
+            )
+            expect(longitude).to_have_value("17.2")
 
     def test_import_home_coordinates_preserves_other_drafts(
         self, chromium: Browser, servers: dict[str, Any]

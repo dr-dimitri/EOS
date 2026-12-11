@@ -58,7 +58,7 @@ function updateProperty(record, path, value) {
   return {...record, [property]: value};
 }
 
-export function structuredEditor(field, draftRows, catalog, onChange, entities) {
+export function structuredEditor(field, draftRows, catalog, onChange, entities, suggestionSource) {
   const device = Object.hasOwn(deviceColumns, field.key);
   const mapped = field.widget === "map";
   const indexed = device || mapped;
@@ -103,6 +103,17 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
       const inputs = document.createElement("div");
       inputs.className = "setup-row-fields";
       group.append(legend, inputs);
+      const hint = row.suggested && suggestionSource ? document.createElement("p") : null;
+      if (hint) {
+        hint.className = "hint";
+        hint.textContent = suggestionSource;
+      }
+      function clearSuggestion() {
+        if (hint) {
+          row.suggested = false;
+          hint.remove();
+        }
+      }
       function removeRow() {
         rows.splice(index, 1);
         draw();
@@ -112,6 +123,7 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
       if (indexed) {
         const input = control(inputs, device ? words.id : words.key, "text", row.key, key => {
           row.key = key.trim();
+          clearSuggestion();
           if (device) row.data = {...row.data, device_id: row.key};
           validateRows();
           emit();
@@ -128,16 +140,18 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
         function drawEntity() {
           selected.replaceChildren();
           if (row.data) selected.append(selectedEntity(row.data, entities, catalog.ui, removeRow));
+          if (hint && row.suggested) selected.after(hint);
           removeEmptyRow.hidden = Boolean(row.data);
         }
         const picker = entitySearch(entities, catalog.ui, id => {
           row.data = id;
+          clearSuggestion();
           drawEntity();
           validateRows();
           emit();
         }, () => [row.data]);
-        drawEntity();
         group.append(selected, picker, removeEmptyRow);
+        drawEntity();
       } else {
         for (const [label, path, type] of columns) {
           const value = path.split(".").reduce((object, key) => object?.[key], row.data);

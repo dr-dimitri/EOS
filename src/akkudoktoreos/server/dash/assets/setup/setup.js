@@ -2,6 +2,7 @@ import { structuredEditor } from "./structured.js";
 import { entitySearch, selectedEntity } from "./entities.js";
 
 const byId = (id) => document.getElementById(id);
+const coordinateKeys = ["general.latitude", "general.longitude"];
 const drafts = new Map();
 const catalogs = new Map();
 let languages;
@@ -49,9 +50,12 @@ async function json(url, body) {
     options.body = JSON.stringify(body);
   }
   const response = await fetch(url, options);
+  const result = await response.json().catch(error => {
+    if (response.ok) throw error;
+    return null;
+  });
+  if (result?.error) throw new Error(result.error);
   if (!response.ok) throw new Error("Request failed: " + response.status);
-  const result = await response.json();
-  if (result.error) throw new Error(result.error);
   return result;
 }
 
@@ -69,7 +73,7 @@ function notice(message = "", retry, failed = false) {
 function lock(value) {
   busy = value;
   for (const id of ["navigation", "step", "actions", "language"]) byId(id).inert = value;
-  byId("content").setAttribute("aria-busy", String(value));
+  byId("step").setAttribute("aria-busy", String(value));
   if (!value && pendingHistoryStep !== null) {
     const target = pendingHistoryStep;
     pendingHistoryStep = null;
@@ -173,6 +177,8 @@ function fieldForm(field) {
   const freeList = field.key === "measurement.load_emr_keys";
   const entityList = field.kind === "multiselect" && field.key.startsWith("adapter.homeassistant.");
   const draft = drafts.get(field.key);
+  const {source, ...draftDetails} = draft || {};
+  const suggestionHint = source ? el("p", ui(source), "hint") : null;
   let current = draft ? draft.value : displayValue(field);
   const tools = el("div", undefined, "field-tools");
   const feedback = el("p", undefined, "field-feedback");
@@ -189,7 +195,8 @@ function fieldForm(field) {
   tools.hidden = !draft;
   function edit(value) {
     current = value;
-    drafts.set(field.key, { step: state.step, value });
+    drafts.set(field.key, { ...draftDetails, step: state.step, value });
+    suggestionHint?.remove();
     tools.hidden = false;
     feedback.textContent = "";
     refreshSaveButton();
@@ -198,7 +205,7 @@ function fieldForm(field) {
   let control;
   let structured;
   if (!field.readonly && field.kind === "json" && !freeList) {
-    structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || []);
+    structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || [], ui("suggestedDeviceSource"));
     control = structured?.control;
   }
   if (entityList) {
@@ -305,6 +312,7 @@ function fieldForm(field) {
     };
   }
   form.append(control);
+  if (suggestionHint) form.append(suggestionHint);
   if (control.tagName === "TEXTAREA") {
     form.append(el("p", ui(!freeList && field.kind === "json" ? "jsonHint" : "listHint"), "hint"));
   }
@@ -338,7 +346,10 @@ function fieldForm(field) {
         value = current.split("\n").map((line) => line.trim()).filter(Boolean);
       }
     }
-    submit({ action: "update", step: state.step, key: field.key, value });
+    const body = { action: "update", step: state.step, key: field.key, value };
+    const changes = drafts.get(field.key);
+    if (Object.hasOwn(changes, "expectedValue")) body.expectedValue = changes.expectedValue;
+    submit(body);
   };
   return form;
 }
@@ -352,23 +363,84 @@ async function submit(body) {
     state = await json("./action", body);
     if (body.key) drafts.delete(body.key);
     if (importing) {
-      drafts.delete("general.latitude");
-      drafts.delete("general.longitude");
+      for (const key of coordinateKeys) drafts.delete(key);
     }
     render();
     const feedback = document.getElementById("feedback-" + body.key);
     if (body.key && feedback) feedback.textContent = ui("applied");
     else notice(ui(importing ? "locationImported" : body.action === "save" ? "saved" : "applied"));
-  } catch {
+  } catch (error) {
     const feedback = document.getElementById("feedback-" + body.key);
     if (body.key && feedback) {
       notice();
       feedback.classList.add("error");
-      feedback.textContent = ui("updateError");
+      feedback.textContent = ui(error?.message === "suggestion_conflict" ? "suggestionConflict" : "updateError");
     } else notice(ui(importing ? "locationError" : body.action === "save" ? "saveError" : "updateError"), null, true);
   } finally {
     lock(false);
   }
+}
+
+async function loadSuggestions() {
+  if (busy) return;
+  lock(true);
+  const spinner = el("span", undefined, "setup-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  notice(ui("lookingForSuggestions"));
+  byId("notice").prepend(spinner);
+  try {
+    const result = await json("./suggestions");
+    if (!result.available) throw new Error("Setup suggestions unavailable");
+    const hasCoordinateDraft = coordinateKeys.some(key => drafts.has(key));
+    for (const {key, step, value, expectedValue} of result.suggestions) {
+      if (drafts.has(key) || (hasCoordinateDraft && coordinateKeys.includes(key))) continue;
+      let fieldValue, source;
+      if (typeof value === "number") {
+        fieldValue = String(value);
+        source = "suggestedLocationSource";
+      } else if (Array.isArray(value)) {
+        fieldValue = value;
+        source = "suggestedEnergySource";
+      } else {
+        fieldValue = Object.entries(value).map(([key, data]) => ({
+          key, data, suggested: !Object.hasOwn(expectedValue ?? {}, key)
+        }));
+      }
+      const draft = {step, value: fieldValue, suggested: true, source};
+      if (expectedValue !== undefined) draft.expectedValue = expectedValue;
+      drafts.set(key, draft);
+    }
+    render();
+    if (!byId("suggestion-review-title")) notice(ui("noSetupSuggestions"));
+  } catch {
+    notice(ui("setupSuggestionsUnavailable"), null, true);
+  } finally {
+    lock(false);
+    (byId("suggestion-review-title") || byId("automatic-preselection"))?.focus();
+  }
+}
+
+function renderStart(screen) {
+  const automatic = button(ui("automaticPreselection"), loadSuggestions);
+  automatic.id = "automatic-preselection";
+  screen.append(automatic);
+
+  const steps = new Set([...drafts.values()].filter(draft => draft.suggested).map(draft => draft.step));
+  if (!steps.size) return;
+  const review = el("section", undefined, "suggestion-review");
+  const heading = el("h2", ui("reviewSuggestions"));
+  heading.id = "suggestion-review-title";
+  heading.tabIndex = -1;
+  review.setAttribute("aria-labelledby", heading.id);
+  const links = el("ul");
+  for (const {id} of state.steps) {
+    if (!steps.has(id)) continue;
+    const item = el("li");
+    item.append(stepLink(id, stepTitle(id)));
+    links.append(item);
+  }
+  review.append(heading, el("p", ui("reviewSuggestionsHint")), links);
+  screen.append(review);
 }
 
 function review() {
@@ -435,9 +507,10 @@ function render() {
   progress.setAttribute("aria-label", ui("progress"));
   const screen = byId("step");
   screen.replaceChildren(el("h1", step.title), el("p", step.description, "description"));
+  if (state.step === "start") renderStart(screen);
   if (state.step === "location" && state.canImportHomeLocation) {
     screen.append(button(ui("importLocation"), () => {
-      const hasDraft = drafts.has("general.latitude") || drafts.has("general.longitude");
+      const hasDraft = coordinateKeys.some(key => drafts.has(key));
       if (!hasDraft || window.confirm(ui("replaceCoordinateDrafts"))) {
         submit({action: "import_home_location", step: "location"});
       }

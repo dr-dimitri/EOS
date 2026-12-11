@@ -55,6 +55,7 @@ dependencies = [
     { name = "statsmodels" },
     { name = "tzfpy" },
     { name = "uvicorn" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -147,6 +148,7 @@ requires-dist = [
     { name = "types-requests", marker = "extra == 'dev'", specifier = "==2.33.0.20261030" },
     { name = "tzfpy", specifier = "==2.1.2" },
     { name = "uvicorn", specifier = "==0.54.0" },
+    { name = "websockets", specifier = "==17.1" },
 ]
 provides-extras = ["dev"]
 

@@ -18,6 +18,14 @@ browser when available. Choose **Start setup**, then move through the steps with
 **Back**. To revisit a setting directly, select its step in the navigation. On a phone, use
 the step selector above the form.
 
+In the Home Assistant add-on, choose **Automatic preselection** on the first page to prepare
+drafts for your home coordinates and compatible energy meters configured in the Home Assistant
+Energy dashboard. The assistant can also propose state of charge and temperature readings
+when an existing EOS device ID matches a unique Home Assistant device and the reading has a
+single compatible source.
+Follow the links in the review prompt, check each proposed value and choose **Apply change** when
+it is correct. The assistant keeps your existing edits and meter selections.
+
 In the Home Assistant add-on, choose **Use Home Assistant location** in the **Location** step
 to apply the home latitude and longitude together. You can edit either coordinate afterwards.
 

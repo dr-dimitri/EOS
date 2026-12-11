@@ -1,12 +1,21 @@
 """Read and edit the configuration exposed by each guided setup step."""
 
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from typing import Any, Literal, get_args, get_origin
 
 import requests
 from pydantic import BaseModel, TypeAdapter
+from typing_extensions import TypedDict
 
-from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupInfo, is_source_entity_id
-from akkudoktoreos.config.config import ConfigEOS
+from akkudoktoreos.adapter.setuphomeassistant import (
+    HomeAssistantSetupInfo,
+    HomeAssistantSetupSuggestions,
+    SetupDevice,
+    is_source_entity_id,
+    normalize_setup_device_name,
+)
+from akkudoktoreos.config.config import ConfigEOS, GeneralSettings
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
 from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
@@ -22,6 +31,14 @@ from akkudoktoreos.server.dash.wizard import (
 from akkudoktoreos.server.rest.secrets import is_masked, is_secret_key
 
 _HOME_ASSISTANT_INFO = TypeAdapter(HomeAssistantSetupInfo)
+_HOME_ASSISTANT_SUGGESTIONS = TypeAdapter(HomeAssistantSetupSuggestions)
+_METER_FIELDS = {
+    "grid_import": "grid_import_emr_entity_ids",
+    "grid_export": "grid_export_emr_entity_ids",
+    "pv_production": "pv_production_emr_entity_ids",
+    "load": "load_emr_entity_ids",
+}
+_COORDINATE_LIMITS = {"latitude": 90, "longitude": 180}
 
 # Only these settings may be repeated on the final review screen. Detailed
 # configuration, especially connection settings, stays on its own step.
@@ -74,6 +91,22 @@ class SetupError(Exception):
         super().__init__(code)
         self.code = code
         self.status_code = status_code
+
+
+class SetupSuggestion(TypedDict):
+    """An editable proposal bound to a known guided setup field."""
+
+    step: Literal["location", "homeassistant"]
+    key: str
+    value: float | list[str] | dict[str, str]
+    expectedValue: float | list[str] | dict[str, str] | None
+
+
+class SetupSuggestions(TypedDict):
+    """The proposals and Home Assistant availability for the start page."""
+
+    available: bool
+    suggestions: list[SetupSuggestion]
 
 
 def _request(
@@ -151,9 +184,10 @@ def _metadata_strings(value: object) -> list[str]:
     return [entry for entry in value if isinstance(entry, str) and entry]
 
 
-def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
-    """Map each device's registered keys to their roles, omitting conflicting roles."""
-    roles: dict[str, set[str]] = {}
+def _device_measurements(
+    devices: dict[str, Any],
+) -> Iterator[tuple[str, list[tuple[str, str]]]]:
+    """Yield each configured device with its registered measurement keys and roles."""
     for group in _DEVICE_GROUPS:
         members = devices.get(group)
         if not isinstance(members, dict):
@@ -171,10 +205,63 @@ def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
             else:
                 pairs = [(device.get(prop), kind) for prop, kind in _MEASUREMENT_PROPERTIES.items()]
             registered = set(_metadata_strings(device.get("measurement_keys")))
-            for key, kind in pairs:
-                if isinstance(key, str) and key in registered:
-                    roles.setdefault(key, set()).add(kind)
+            yield (
+                device_id,
+                [(key, kind) for key, kind in pairs if isinstance(key, str) and key in registered],
+            )
+
+
+def _measurement_kinds(devices: dict[str, Any]) -> dict[str, str]:
+    """Map each device's registered keys to their roles, omitting conflicting roles."""
+    roles: dict[str, set[str]] = defaultdict(set)
+    for _, measurements in _device_measurements(devices):
+        for key, kind in measurements:
+            roles[key].add(kind)
     return {key: next(iter(kinds)) for key, kinds in roles.items() if len(kinds) == 1}
+
+
+def _suggest_device_measurements(
+    devices: dict[str, Any], home_devices: list[SetupDevice], saved: dict[str, str]
+) -> dict[str, str]:
+    """Add unique sensor matches to registered, unmapped EOS measurements."""
+    sources: dict[str, list[SetupDevice]] = defaultdict(list)
+    for device in home_devices:
+        sources[normalize_setup_device_name(device["name"])].append(device)
+
+    targets = [
+        (normalize_setup_device_name(device_id), keys)
+        for device_id, keys in _device_measurements(devices)
+    ]
+    target_names = Counter(name for name, _ in targets)
+    target_keys = Counter(key for _, keys in targets for key, _ in keys)
+    existing_keys = {key.replace("-", "_") for key in saved}
+    used_entities = set(saved.values())
+    mappings = saved.copy()
+    for name, keys in targets:
+        matches = sources.get(name, [])
+        if not name or target_names[name] != 1 or len(matches) != 1:
+            continue
+        entities_by_kind: dict[str, set[str]] = defaultdict(set)
+        for entity in matches[0]["entities"]:
+            if is_source_entity_id(entity["id"]):
+                entities_by_kind[entity["kind"]].add(entity["id"])
+        target_kinds = Counter(kind for _, kind in keys)
+        for key, kind in keys:
+            # A generic unit or state class cannot identify phases, flows or events.
+            if kind not in {"soc", "temperature"}:
+                continue
+            if (
+                target_keys[key] != 1
+                or target_kinds[kind] != 1
+                or key.replace("-", "_") in existing_keys
+            ):
+                continue
+            entities = entities_by_kind[kind]
+            if len(entities) == 1 and not entities & used_entities:
+                entity_id = next(iter(entities))
+                mappings[key] = entity_id
+                used_entities.add(entity_id)
+    return mappings
 
 
 def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
@@ -343,6 +430,113 @@ def setup_state(eos_host: str, eos_port: str | int, step: str = "start") -> dict
     return _snapshot(config, current, eos_url)
 
 
+def setup_suggestions(eos_host: str, eos_port: str | int) -> SetupSuggestions:
+    """Prepare Home Assistant suggestions against the connected EOS configuration.
+
+    Args:
+        eos_host: Hostname of the connected EOS server.
+        eos_port: Port of the EOS REST API.
+
+    Returns:
+        Guided setup proposals for fields that can be prefilled without replacing saved choices.
+
+    Raises:
+        SetupError: If the connected EOS server cannot return usable data.
+    """
+    eos_url = f"http://{eos_host}:{eos_port}"
+    try:
+        response = requests.get(f"{eos_url}/v1/adapter/homeassistant/setup/suggestions", timeout=30)
+        if response.status_code == 404:
+            return {"available": False, "suggestions": []}
+        response.raise_for_status()
+        home = _HOME_ASSISTANT_SUGGESTIONS.validate_python(response.json(), strict=True)
+    except (requests.RequestException, ValueError) as error:
+        raise SetupError("unavailable", 502) from error
+
+    suggestions: list[SetupSuggestion] = []
+    if not home["available"]:
+        return {"available": False, "suggestions": suggestions}
+
+    config = _request("GET", f"{eos_url}/v1/config")
+    general = config["general"]
+    coordinates = home["coordinates"]
+    if coordinates is not None and all(
+        name in coordinates
+        and -limit <= coordinates[name] <= limit
+        and name in general
+        and general[name] in (None, GeneralSettings.model_fields[name].default, coordinates[name])
+        for name, limit in _COORDINATE_LIMITS.items()
+    ):
+        for name in _COORDINATE_LIMITS:
+            if general[name] != coordinates[name]:
+                suggestions.append(
+                    {
+                        "step": "location",
+                        "key": f"general.{name}",
+                        "value": coordinates[name],
+                        "expectedValue": general[name],
+                    }
+                )
+
+    adapter = get_nested_value(config, ["adapter", "homeassistant"])
+    if isinstance(adapter, dict):
+        used_meters = {
+            entity_id
+            for field in _METER_FIELDS.values()
+            for entity_id in _metadata_strings(adapter.get(field))
+        }
+        for role, field in _METER_FIELDS.items():
+            if field not in adapter or adapter[field] not in (None, []):
+                continue
+            ids = list(
+                dict.fromkeys(
+                    entity_id
+                    for entity_id in home["meters"].get(role, [])
+                    if entity_id not in used_meters and is_source_entity_id(entity_id)
+                )
+            )
+            if ids:
+                suggestions.append(
+                    {
+                        "step": "homeassistant",
+                        "key": f"adapter.homeassistant.{field}",
+                        "value": ids,
+                        "expectedValue": adapter[field],
+                    }
+                )
+
+        field = "device_measurement_entity_ids"
+        saved = adapter.get(field)
+        devices = config.get("devices")
+        if (
+            field in adapter
+            and isinstance(devices, dict)
+            and (
+                saved is None
+                or (
+                    isinstance(saved, dict)
+                    and all(
+                        isinstance(key, str) and isinstance(value, str)
+                        for key, value in saved.items()
+                    )
+                )
+            )
+        ):
+            original = saved or {}
+            mappings = _suggest_device_measurements(devices, home["devices"], original)
+            if mappings != original:
+                suggestions.append(
+                    {
+                        "step": "homeassistant",
+                        "key": f"adapter.homeassistant.{field}",
+                        "value": mappings,
+                        "expectedValue": saved,
+                    }
+                )
+
+    return {"available": True, "suggestions": suggestions}
+
+
 def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> dict[str, Any]:
     """Apply one visible field or save on the final step and return the resulting state.
 
@@ -374,6 +568,8 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
     field = next((field for field in state["fields"] if field["key"] == key), None)
     if not field or field["readonly"]:
         raise SetupError("invalid", 400)
+    if "expectedValue" in data and data["expectedValue"] != field["value"]:
+        raise SetupError("suggestion_conflict", 409)
     value = data["value"]
     if field["secret"] and is_masked(key.rsplit(".", 1)[-1], value):
         return state

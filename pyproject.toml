@@ -31,6 +31,7 @@ dependencies = [
     "mdit-py-plugins==0.7.0",
     "bokeh==3.9.2",
     "uvicorn==0.54.0",
+    "websockets==17.1",
     "scipy==1.17.1",
     "tzfpy==2.1.2",
     "requests==2.34.2",

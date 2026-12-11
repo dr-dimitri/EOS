@@ -35,7 +35,12 @@ from akkudoktoreos.server.dash.context import (
     safe_asset_path,
 )
 from akkudoktoreos.server.dash.footer import Footer
-from akkudoktoreos.server.dash.guidedsetup import SetupError, setup_action, setup_state
+from akkudoktoreos.server.dash.guidedsetup import (
+    SetupError,
+    setup_action,
+    setup_state,
+    setup_suggestions,
+)
 from akkudoktoreos.server.dash.plan import Plan
 from akkudoktoreos.server.dash.prediction import Prediction
 from akkudoktoreos.server.dash.profile import Profile
@@ -470,6 +475,16 @@ def get_guided_setup_state(step: str = "start") -> Response:
     except SetupError as exc:
         return JSONResponse({"error": exc.code}, status_code=exc.status_code)
     return JSONResponse(state, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/eosdash/setup/suggestions")
+def get_guided_setup_suggestions() -> Response:
+    """Prepare editable proposals from Home Assistant for the guided setup."""
+    try:
+        suggestions = setup_suggestions(*eos_server())
+    except SetupError as exc:
+        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+    return JSONResponse(suggestions, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/eosdash/setup/action")

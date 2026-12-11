@@ -2,7 +2,7 @@
 
 import json
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import requests
@@ -294,3 +294,252 @@ class TestSetupEntities:
         assert fields["adapter.homeassistant.solution_entity_ids"]["options"] == [
             "sensor.eos_solution"
         ]
+
+
+class TestSetupSuggestions:
+    """Gather usable Home Assistant setup values without applying them."""
+
+    @pytest.fixture
+    def websocket(self, monkeypatch: pytest.MonkeyPatch) -> Mock:
+        """Simulate a connection on the local Supervisor socket."""
+        sock = MagicMock()
+        monkeypatch.setattr(setuphomeassistant.socket, "create_connection", Mock(return_value=sock))
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        monkeypatch.setattr(setuphomeassistant, "connect", Mock(return_value=connection))
+        return connection
+
+    def test_reads_energy_roles_and_registered_measurements(
+        self, supervisor: Mock, websocket: Mock, config_eos: ConfigEOS
+    ) -> None:
+        """Accept real meter entities and group compatible measurements by registry device."""
+        from fastapi.testclient import TestClient
+
+        from akkudoktoreos.server.eos import app
+
+        energy_attributes = {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        }
+        meters = ["grid_in", "grid_out", "tariff", "pv", "home", "both", "eos_plan"]
+        states = [
+            {"entity_id": f"sensor.{name}", "state": "0", "attributes": energy_attributes}
+            for name in meters
+        ]
+        states.extend(
+            [
+                {"entity_id": "sensor.signed", "state": "-10", "attributes": energy_attributes},
+                {
+                    "entity_id": "sensor.net",
+                    "state": "10",
+                    "attributes": {**energy_attributes, "state_class": "total"},
+                },
+                {
+                    "entity_id": "sensor.watt_hours",
+                    "state": "20",
+                    "attributes": {**energy_attributes, "unit_of_measurement": "Wh"},
+                },
+                {
+                    "entity_id": "sensor.storage_soc_factor",
+                    "state": "0.6",
+                    "attributes": {"friendly_name": "State of charge factor", "private": "hidden"},
+                },
+                {
+                    "entity_id": "sensor.storage_soc_percent",
+                    "state": "60",
+                    "attributes": {"unit_of_measurement": "%", "device_class": "battery"},
+                },
+                {
+                    "entity_id": "sensor.storage_temperature",
+                    "state": "22",
+                    "attributes": {"unit_of_measurement": "°C", "device_class": "temperature"},
+                },
+                {
+                    "entity_id": "sensor.storage_power",
+                    "state": "1000",
+                    "attributes": {"unit_of_measurement": "W", "device_class": "power"},
+                },
+                {
+                    "entity_id": "sensor.hidden_temperature",
+                    "state": "23",
+                    "attributes": {"unit_of_measurement": "°C", "device_class": "temperature"},
+                },
+            ]
+        )
+        supervisor.side_effect = [
+            Mock(status_code=200, json=lambda: {"latitude": 0, "longitude": 8}),
+            Mock(status_code=200, json=lambda: states),
+        ]
+        energy_sources = [
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.grid_in",
+                "stat_energy_to": "sensor.grid_out",
+            },
+            {
+                "type": "grid",
+                "flow_from": [{"stat_energy_from": "sensor.tariff"}],
+                "flow_to": [{"stat_energy_to": "sensor.grid_out"}],
+            },
+            {"type": "grid", "stat_energy_from": "sensor.both", "stat_energy_to": "sensor.both"},
+            {"type": "solar", "stat_energy_from": "sensor.pv"},
+            {"type": "home", "stat_energy_to": "sensor.home"},
+            *(
+                {"type": "solar", "stat_energy_from": statistic}
+                for statistic in (
+                    "sensor.signed",
+                    "sensor.net",
+                    "sensor.watt_hours",
+                    "sensor.eos_plan",
+                    "integration:stat",
+                )
+            ),
+        ]
+        websocket.recv.side_effect = [
+            json.dumps(message)
+            for message in [
+                {"type": "auth_required"},
+                {"type": "auth_ok"},
+                {
+                    "id": 3,
+                    "type": "result",
+                    "success": True,
+                    "result": [
+                        {"entity_id": "sensor.storage_soc_factor", "device_id": "device"},
+                        {"entity_id": "sensor.storage_soc_percent", "device_id": "device"},
+                        {"entity_id": "sensor.storage_temperature", "device_id": "device"},
+                        {"entity_id": "sensor.storage_power", "device_id": "device"},
+                        {
+                            "entity_id": "sensor.hidden_temperature",
+                            "device_id": "device",
+                            "hidden_by": "user",
+                        },
+                    ],
+                },
+                {
+                    "id": 2,
+                    "type": "result",
+                    "success": True,
+                    "result": [
+                        {"id": "device", "name": "Factory name", "name_by_user": "Home battery"},
+                        {"id": "offline", "name": "HOME-BATTERY"},
+                        {"id": "unrelated", "name": "Other device"},
+                    ],
+                },
+                {
+                    "id": 1,
+                    "type": "result",
+                    "success": True,
+                    "result": {"energy_sources": energy_sources},
+                },
+            ]
+        ]
+        old_latitude = config_eos.general.latitude
+        response = TestClient(app).get("/v1/adapter/homeassistant/setup/suggestions")
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json() == {
+            "available": True,
+            "coordinates": {"latitude": 0.0, "longitude": 8.0},
+            "meters": {
+                "grid_import": ["sensor.grid_in", "sensor.tariff"],
+                "grid_export": ["sensor.grid_out"],
+                "pv_production": ["sensor.pv"],
+                "load": ["sensor.home"],
+            },
+            "devices": [
+                {
+                    "name": "Home battery",
+                    "entities": [
+                        {
+                            "id": "sensor.storage_soc_factor",
+                            "name": "State of charge factor",
+                            "kind": "soc",
+                        },
+                        {
+                            "id": "sensor.storage_temperature",
+                            "name": "sensor.storage_temperature",
+                            "kind": "temperature",
+                        },
+                    ],
+                },
+                {"name": "HOME-BATTERY", "entities": []},
+            ],
+        }
+        assert config_eos.general.latitude == old_latitude
+        assert [call.args[0] for call in supervisor.call_args_list] == [
+            "http://supervisor/core/api/config",
+            "http://supervisor/core/api/states",
+        ]
+        assert [json.loads(call.args[0]) for call in websocket.send.call_args_list] == [
+            {"type": "auth", "access_token": "test-token"},
+            {"id": 1, "type": "energy/get_prefs"},
+            {"id": 2, "type": "config/device_registry/list"},
+            {"id": 3, "type": "config/entity_registry/list"},
+        ]
+
+    def test_keeps_successful_reads_when_later_requests_fail(
+        self, supervisor: Mock, websocket: Mock
+    ) -> None:
+        """Retain an earlier confirmed meter even if another capability is unavailable."""
+        states = [
+            {
+                "entity_id": "sensor.grid_in",
+                "state": "1",
+                "attributes": {"unit_of_measurement": "kWh", "state_class": "total_increasing"},
+            }
+        ]
+        supervisor.side_effect = [requests.Timeout(), Mock(status_code=200, json=lambda: states)]
+        websocket.recv.side_effect = [
+            '{"type": "auth_required"}',
+            '{"type": "auth_ok"}',
+            json.dumps(
+                {
+                    "id": 1,
+                    "type": "result",
+                    "success": True,
+                    "result": {
+                        "energy_sources": [{"type": "grid", "stat_energy_from": "sensor.grid_in"}]
+                    },
+                }
+            ),
+            '{"id": 3, "type": "result", "success": false}',
+            TimeoutError(),
+        ]
+        assert setuphomeassistant.setup_suggestions() == {
+            "available": True,
+            "coordinates": None,
+            "meters": {"grid_import": ["sensor.grid_in"]},
+            "devices": [],
+        }
+
+    def test_malformed_capabilities_leave_the_coordinates_available(
+        self, supervisor: Mock, websocket: Mock
+    ) -> None:
+        """Keep the location when the states endpoint returns a non-array payload."""
+        supervisor.side_effect = [
+            Mock(status_code=200, json=lambda: {"latitude": 1, "longitude": 2}),
+            Mock(status_code=200, json=lambda: {"states": "invalid"}),
+        ]
+        assert setuphomeassistant.setup_suggestions() == {
+            "available": True,
+            "coordinates": {"latitude": 1.0, "longitude": 2.0},
+            "meters": {},
+            "devices": [],
+        }
+        websocket.recv.assert_not_called()
+
+    def test_standalone_eos_has_no_suggestions(
+        self, supervisor: Mock, websocket: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Avoid Supervisor calls when EOS runs without Home Assistant."""
+        monkeypatch.delenv("SUPERVISOR_TOKEN")
+        assert setuphomeassistant.setup_suggestions() == {
+            "available": False,
+            "coordinates": None,
+            "meters": {},
+            "devices": [],
+        }
+        supervisor.assert_not_called()
+        websocket.recv.assert_not_called()

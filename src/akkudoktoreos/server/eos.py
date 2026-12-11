@@ -39,9 +39,11 @@ from pydantic_core import PydanticSerializationError
 
 from akkudoktoreos.adapter.setuphomeassistant import (
     HomeAssistantSetupInfo,
+    HomeAssistantSetupSuggestions,
     HomeAssistantUnavailable,
     home_coordinates,
     setup_entities,
+    setup_suggestions,
 )
 from akkudoktoreos.config.config import ConfigEOS, SettingsEOS
 from akkudoktoreos.core.cache import CacheFileStore, cache_clear, cache_load, cache_save
@@ -583,6 +585,15 @@ def fastapi_homeassistant_setup_get(include_entities: bool = False) -> HomeAssis
         "available": bool(os.environ.get("SUPERVISOR_TOKEN")),
         "entities": setup_entities() if include_entities else [],
     }
+
+
+@app.get("/v1/adapter/homeassistant/setup/suggestions", tags=["adapter"])
+def fastapi_homeassistant_setup_suggestions_get(
+    response: Response,
+) -> HomeAssistantSetupSuggestions:
+    """Read Home Assistant setup suggestions without changing the EOS configuration."""
+    response.headers["Cache-Control"] = "no-store"
+    return setup_suggestions()
 
 
 @app.put("/v1/adapter/homeassistant/location", tags=["adapter"], response_model=ConfigEOS)
