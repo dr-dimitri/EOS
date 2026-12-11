@@ -151,7 +151,13 @@ input[type="checkbox"] { width: 1.1rem; height: 1.1rem; accent-color: var(--acce
 .review-values dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
 .entity-search { margin-block: .6rem; }
 .entity-search summary { color: var(--accent); cursor: pointer; font-weight: 600; }
-.entity-search input { margin-top: .45rem; }
+.entity-filters {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: .45rem; margin-top: .45rem;
+}
+.entity-manual { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .55rem; }
+.entity-manual input { flex: 1 1 14rem; }
+.field .entity-search :is(input, select) { margin: 0; }
 .entity-search ul { list-style: none; padding: 0; margin: .35rem 0; }
 .entity-search li + li { border-top: 1px solid var(--line); }
 .entity-search li button {
@@ -159,4 +165,14 @@ input[type="checkbox"] { width: 1.1rem; height: 1.1rem; accent-color: var(--acce
   text-align: start; overflow-wrap: anywhere;
 }
 .entity-search li button:hover { background: var(--tint); }
-.entity-search small { display: block; color: var(--muted); font-weight: 400; }
+.entity-search small, .selected-entity small { display: block; color: var(--muted); font-weight: 400; }
+.selected-entities { display: flex; flex-wrap: wrap; gap: .45rem; }
+.setup-row .selected-entities:not(:empty) { margin-top: .5rem; }
+.selected-entity {
+  display: inline-flex; align-items: center; gap: .35rem; max-width: 100%; padding: .2rem .25rem .2rem .65rem;
+  border: 1px solid var(--line); border-radius: .55rem; background: var(--tint); overflow-wrap: anywhere;
+}
+.selected-entity button {
+  flex: none; min-width: 2rem; min-height: 2rem; padding: 0; border-color: transparent; background: transparent;
+  color: var(--alert); font-size: 1.15rem;
+}

@@ -10,16 +10,6 @@ from typing_extensions import TypedDict
 
 from akkudoktoreos.adapter.homeassistant import CORE_API, HOMEASSISTANT_ENTITY_ID_PREFIX
 
-_CONFIG_DOMAINS = {
-    "binary_sensor",
-    "counter",
-    "input_boolean",
-    "input_number",
-    "number",
-    "sensor",
-    "switch",
-}
-
 
 class HomeAssistantUnavailable(Exception):
     """The Supervisor could not supply usable data to the setup assistant."""
@@ -177,6 +167,12 @@ def _entity_kind(entity_id: str, name: str, attributes: dict, state: object) -> 
     return "state"
 
 
+def is_source_entity_id(entity_id: str) -> bool:
+    """Check that an entity ID has a domain and identifier and is not an EOS output."""
+    domain, _, identifier = entity_id.partition(".")
+    return bool(domain and identifier and not entity_id.startswith(HOMEASSISTANT_ENTITY_ID_PREFIX))
+
+
 def setup_entities() -> list[SetupEntity]:
     """Return searchable entity descriptions for input fields, or an empty list offline.
 
@@ -194,10 +190,7 @@ def setup_entities() -> list[SetupEntity]:
         if not isinstance(entry, dict):
             continue
         entity_id = entry.get("entity_id")
-        if not isinstance(entity_id, str) or entity_id.startswith(HOMEASSISTANT_ENTITY_ID_PREFIX):
-            continue
-        domain, _, identifier = entity_id.partition(".")
-        if not identifier or domain not in _CONFIG_DOMAINS:
+        if not isinstance(entity_id, str) or not is_source_entity_id(entity_id):
             continue
         attributes = entry.get("attributes")
         if not isinstance(attributes, dict):

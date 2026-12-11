@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections import UserDict
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, ClassVar, Optional, Type, Union
@@ -158,6 +159,16 @@ def default_data_folder_path() -> Path:
     return Path.cwd()
 
 
+_HOME_ASSISTANT_MAPPING_FIELDS = ("config_entity_ids", "device_measurement_entity_ids")
+_HOME_ASSISTANT_MAPPING_PATHS = {
+    f"adapter/homeassistant/{field}" for field in _HOME_ASSISTANT_MAPPING_FIELDS
+}
+
+
+class _HomeAssistantMappingOverride(UserDict[str, str]):
+    """Keep a replaced entity mapping from being merged with lower-priority dictionaries."""
+
+
 def _merge_settings(settings: Any, update: Any) -> Any:
     """Merge an update into the runtime settings, like deep_merge(), but also into models.
 
@@ -175,6 +186,8 @@ def _merge_settings(settings: Any, update: Any) -> Any:
     Raises:
         ValidationError: If the update is not valid for a model.
     """
+    if isinstance(settings, _HomeAssistantMappingOverride) and isinstance(update, dict):
+        return _HomeAssistantMappingOverride(deep_merge(settings.data, update))
     if isinstance(update, dict) and isinstance(settings, SettingsBaseModel):
         # A value set below a nested model that was not sent itself is not part of the set fields.
         changed = settings.model_dump(exclude_defaults=True, exclude_computed_fields=True)
@@ -1300,19 +1313,29 @@ class ConfigEOS(SingletonMixin, SettingsEOSDefaults):
             if key.isdigit():
                 break
             keys.append(key)
-        # A member of a group that was set as a whole is a model, see _merge_settings(). Below it,
-        # remember the whole member: deep_merge() would replace it by the new value alone.
+        # Below a member or mapping that was set as a whole, remember the whole value.
+        # deep_merge() would replace an earlier model or mapping override by the new value alone.
         known: Any = ConfigEOS._runtime_settings
         for position, key in enumerate(keys[:-1], start=1):
             known = known.get(key) if isinstance(known, dict) else None
-            if isinstance(known, SettingsBaseModel):
+            if isinstance(known, (SettingsBaseModel, _HomeAssistantMappingOverride)):
                 keys = keys[:position]
                 break
-        setting = self.get_nested_value("/".join(keys))
-        if isinstance(setting, SettingsBaseModel) and not isinstance(known, SettingsBaseModel):
+        runtime_path = "/".join(keys)
+        setting = self.get_nested_value(runtime_path)
+        if runtime_path in _HOME_ASSISTANT_MAPPING_PATHS and isinstance(setting, dict):
+            setting = _HomeAssistantMappingOverride(setting)
+        elif isinstance(setting, SettingsBaseModel) and not isinstance(known, SettingsBaseModel):
             setting = setting.model_dump(
                 exclude_none=True, exclude_unset=True, exclude_computed_fields=True
             )
+            if runtime_path in ("adapter", "adapter/homeassistant"):
+                homeassistant = (
+                    setting.get("homeassistant", {}) if runtime_path == "adapter" else setting
+                )
+                for field in _HOME_ASSISTANT_MAPPING_FIELDS:
+                    if isinstance(mapping := homeassistant.get(field), dict):
+                        homeassistant[field] = _HomeAssistantMappingOverride(mapping)
         elif isinstance(setting, list):
             setting = [
                 item.model_dump(exclude_none=True, exclude_unset=True, exclude_computed_fields=True)

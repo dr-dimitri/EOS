@@ -1,5 +1,5 @@
 import { structuredEditor } from "./structured.js";
-import { entitySearch } from "./entities.js";
+import { entitySearch, selectedEntity } from "./entities.js";
 
 const byId = (id) => document.getElementById(id);
 const drafts = new Map();
@@ -166,8 +166,8 @@ function fieldForm(field) {
   const form = el("form", undefined, "field");
   const label = el("label", fieldLabel(field.key));
   const inputId = "field-" + field.key;
-  const freeList = field.key === "measurement.load_emr_keys" ||
-    (field.kind === "multiselect" && field.key.startsWith("adapter.homeassistant."));
+  const freeList = field.key === "measurement.load_emr_keys";
+  const entityList = field.kind === "multiselect" && field.key.startsWith("adapter.homeassistant.");
   const draft = drafts.get(field.key);
   let current = draft ? draft.value : displayValue(field);
   const tools = el("div", undefined, "field-tools");
@@ -197,7 +197,32 @@ function fieldForm(field) {
     structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || []);
     control = structured?.control;
   }
-  if (structured) {
+  if (entityList) {
+    const entities = field.key.endsWith("_emr_entity_ids") ? state.entities || [] :
+      (field.options || []).map(id => ({id, name: id}));
+    const entries = el("div", undefined, "selected-entities");
+    control = el("div");
+    control.append(entries);
+    const values = () => Array.isArray(current) ? current : [];
+    const picker = field.readonly ? null : entitySearch(entities, catalog.ui, id => {
+      edit([...values(), id]);
+      drawEntities();
+    }, values);
+    function drawEntities() {
+      entries.replaceChildren(...values().map((id, index) => selectedEntity(id, entities, catalog.ui,
+        picker && (() => {
+          edit(values().filter((_, position) => position !== index));
+          drawEntities();
+          picker.open = false;
+          const buttons = entries.querySelectorAll("button");
+          (buttons[index] || buttons[index - 1] || picker.querySelector("summary")).focus();
+        })
+      )));
+    }
+    if (picker) control.append(picker);
+    drawEntities();
+  }
+  if (structured || entityList) {
     const heading = el("div", label.textContent, "field-title");
     heading.id = inputId + "-label";
     control.setAttribute("role", "group");
@@ -278,14 +303,6 @@ function fieldForm(field) {
   form.append(control);
   if (control.tagName === "TEXTAREA") {
     form.append(el("p", ui(!freeList && field.kind === "json" ? "jsonHint" : "listHint"), "hint"));
-  }
-  if (freeList && field.key.startsWith("adapter.homeassistant.") && !field.readonly) {
-    const selection = () => control.value.split("\n").map(line => line.trim()).filter(Boolean);
-    const picker = entitySearch(field, state.entities || [], catalog.ui, id => {
-      control.value = [...new Set([...selection(), id])].join("\n");
-      edit(control.value);
-    }, selection, {legacySensorIds: state.legacySensorIds});
-    form.append(picker);
   }
   if (!field.readonly) {
     feedback.id = "feedback-" + field.key;

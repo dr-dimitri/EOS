@@ -313,10 +313,10 @@ class TestEOSdashInBrowser:
             )
             expect(apply_latitude).to_be_visible()
 
-    def test_guided_entity_search_matches_the_selected_purpose(
+    def test_guided_entity_search_filters_and_updates_selections(
         self, chromium: Browser, servers: dict[str, Any]
     ) -> None:
-        """Find compatible suggestions and retain manually entered IDs through submission."""
+        """Combine entity type and name filters, then update read-only selections."""
         from playwright.sync_api import expect
 
         prefix = "adapter.homeassistant."
@@ -337,37 +337,18 @@ class TestEOSdashInBrowser:
                     "kind": "json",
                     "widget": "map",
                     "value": {"battery_soc_factor": "sensor.legacy_soc"},
-                    "keys": [
-                        "battery-soc-factor",
-                        "battery-power-l1-w",
-                        "battery-full-charge-completed",
-                        "dishwasher.cycles_completed",
-                        "dishwasher.run_started_at",
-                        "custom-dishwasher-start",
-                        "my_custom_measurement",
-                    ],
+                    "keys": ["battery-soc-factor", "battery-power-l1-w"],
                     "measurementKinds": {
                         "battery-soc-factor": "soc",
                         "battery-power-l1-w": "power",
-                        "battery-full-charge-completed": "counter",
-                        "dishwasher.cycles_completed": "counter",
-                        "dishwasher.run_started_at": "epoch",
-                        "custom-dishwasher-start": "epoch",
                     },
                 },
                 {
                     "key": prefix + "config_entity_ids",
                     "kind": "json",
                     "widget": "map",
-                    "value": {"server/verbose": "sensor.manual"},
-                    "targetTypes": {
-                        "server/verbose": "boolean",
-                        "general/timezone_override": "text",
-                        "devices/max_batteries": "integer",
-                        "devices/grid_connection/import_limit_w": "number",
-                        "prediction/hours": "integer",
-                        "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh": "integer",
-                    },
+                    "value": {"general/timezone_override": "sensor.legacy_timezone"},
+                    "targetTypes": {"general/timezone_override": "text"},
                 },
                 {
                     "key": prefix + "solution_entity_ids",
@@ -377,19 +358,10 @@ class TestEOSdashInBrowser:
                 },
             ],
             "entities": [
-                {"id": f"sensor.meter_{i}", "name": f"Meter {i}", "kind": "energy"}
-                for i in range(10)
-            ]
-            + [
-                {"id": "sensor.z1", "name": "Netzbezug Haus", "kind": "energy"},
-                {"id": "sensor.z2", "name": "Batterieleistung", "kind": "power"},
-                {"id": "sensor.z3", "name": "Ladezustand", "kind": "soc"},
-                {"id": "counter.z4", "name": "Zyklen", "kind": "counter"},
-                {"id": "sensor.z5", "name": "Startzeit", "kind": "epoch"},
-                {"id": "input_boolean.z6", "name": "Debug", "kind": "boolean"},
-                {"id": "sensor.z7", "name": "Kapazität", "kind": "positive_integer_wh"},
-                {"id": "sensor.z8", "name": "Bruchteile", "kind": "energy_wh"},
-                {"id": "sensor.z9", "name": "Leistungsgrenze", "kind": "positive_power"},
+                {"id": "sensor.import", "name": "Netzbezug Haus", "kind": "energy"},
+                {"id": "sensor.power", "name": "Batterieleistung", "kind": "power"},
+                {"id": "input_number.limit", "name": "Batteriegrenze", "kind": "positive_power"},
+                {"id": "input_text.timezone", "name": "Zeitzone", "kind": "state"},
             ],
         }
         with chromium.new_page(locale="de-DE") as page:
@@ -397,84 +369,79 @@ class TestEOSdashInBrowser:
             page.route("**/setup/action", lambda route: route.fulfill(json=snapshot))
             page.goto(str(servers["eosdash_server"]) + "/eosdash/setup/#homeassistant")
             meter = page.locator("form").filter(
-                has=page.get_by_label("Entitäten der Netzbezugszähler (kWh)")
+                has=page.locator(f'[id="field-{prefix}grid_import_emr_entity_ids"]')
             )
-            meter.locator("summary").click()
+            picker = meter.get_by_text("Entität suchen", exact=True)
+            picker.click()
             results = meter.locator("details li button")
-            expect(results).to_have_count(8)
-            expect(results.first).to_contain_text("Netzbezug Haus")
-            meter.get_by_role("searchbox").fill("Batterieleistung")
-            expect(results).to_have_count(0)
-            meter.get_by_role("searchbox").fill("netzbezug")
+            entity_type = meter.get_by_label("Entitätstyp")
+            search = meter.get_by_role("searchbox", name="Name oder Entitäts-ID")
+            expect(entity_type).to_have_value("")
+            search.fill("BATTERIE")
+            expect(results).to_have_count(2)
+            entity_type.select_option("input_number")
             expect(results).to_have_count(1)
-            meter.get_by_role("searchbox").fill("z1")
+            expect(results.first).to_contain_text("Batteriegrenze")
+            search.fill("Zeitzone")
+            expect(results).to_have_count(0)
+            entity_type.select_option("sensor")
+            search.fill("sensor.import")
+            expect(results.first).to_contain_text("Netzbezug Haus")
             results.first.click()
-            value = meter.locator("textarea")
-            expect(value).to_have_value("sensor.legacy_meter\nsensor.z1")
-            meter.locator("summary").click()
+            selected = meter.locator(".selected-entity")
+            expect(selected).to_have_count(2)
+            expect(selected.filter(has_text="Netzbezug Haus")).to_contain_text("sensor.import")
+            expect(meter.locator("textarea")).to_have_count(0)
+            meter.get_by_role("button", name="sensor.legacy_meter entfernen").click()
+            expect(selected).to_have_count(1)
+            picker.click()
             expect(results.filter(has_text="Netzbezug Haus")).to_have_count(0)
-            value.fill("sensor.legacy_meter\nsensor.z1\nsensor.custom")
+            manual = meter.get_by_label("Entitäts-ID manuell eingeben")
+            manual.fill("sensor.custom")
+            manual.press("Enter")
+            expect(selected.filter(has_text="sensor.custom")).to_be_visible()
             with page.expect_request(lambda request: request.method == "POST") as submitted:
                 meter.get_by_role("button", name="Änderung übernehmen").click()
-            assert submitted.value.post_data_json["value"] == [
-                "sensor.legacy_meter",
-                "sensor.z1",
-                "sensor.custom",
-            ]
-            mapping = page.locator(
-                '[id="field-adapter.homeassistant.device_measurement_entity_ids"]'
+            assert submitted.value.post_data_json == {
+                "action": "update",
+                "step": "homeassistant",
+                "key": prefix + "grid_import_emr_entity_ids",
+                "value": ["sensor.import", "sensor.custom"],
+            }
+            mapping = page.locator(f'[id="field-{prefix}device_measurement_entity_ids"]')
+            mapping.get_by_role("button", name="sensor.legacy_soc entfernen").click()
+            expect(mapping.get_by_label("EOS-Schlüssel")).to_have_count(0)
+            mapping.get_by_role("button", name="Eintrag hinzufügen").click()
+            mapping.get_by_text("Entität suchen", exact=True).click()
+            mapping.get_by_label("Entitätstyp").select_option("sensor")
+            power = mapping.get_by_role("button", name="Batterieleistung sensor.power")
+            expect(power).to_be_visible()
+            key = mapping.get_by_label("EOS-Schlüssel")
+            key.fill("battery-power-l1-w")
+            expect(key).to_have_js_property(
+                "validationMessage", "Wähle eine Entität aus oder gib ihre ID ein."
             )
-            mapping.locator("summary").click()
-            expect(mapping.locator("li button")).to_have_count(1)
-            expect(mapping.locator("li button")).to_contain_text("Ladezustand")
-            mapping.get_by_label("EOS-Schlüssel").fill("battery_power_l1_w")
-            mapping.locator("summary").click()
-            mapping.get_by_role("button", name="Batterieleistung sensor.z2").click()
-            expect(mapping.get_by_label("Entitäts-ID", exact=True)).to_have_value("sensor.z2")
-            for key, matching_name in (
-                ("battery-full-charge-completed", "Zyklen"),
-                ("dishwasher.cycles_completed", "Zyklen"),
-                ("dishwasher.run_started_at", "Startzeit"),
-                ("custom_dishwasher_start", "Startzeit"),
-            ):
-                mapping.get_by_label("EOS-Schlüssel").fill(key)
-                mapping.locator("summary").click()
-                expect(mapping.locator("li button")).to_have_count(1)
-                expect(mapping.locator("li button")).to_contain_text(matching_name)
-            for key in ("", "unregistered-soc-factor", "my_custom_measurement"):
-                mapping.get_by_label("EOS-Schlüssel").fill(key)
-                mapping.locator("summary").click()
-                expect(mapping.locator("li button")).to_have_count(0)
-            mapping.get_by_label("Entitäts-ID", exact=True).fill("sensor.manual_measurement")
+            power.click()
+            expect(mapping.locator(".selected-entity")).to_contain_text("Batterieleistung")
+            expect(key).to_have_js_property("validationMessage", "")
             with page.expect_request(lambda request: request.method == "POST") as submitted:
                 mapping.locator("..").get_by_role("button", name="Änderung übernehmen").click()
-            assert submitted.value.post_data_json["value"] == {
-                "my_custom_measurement": "sensor.manual_measurement"
+            assert submitted.value.post_data_json == {
+                "action": "update",
+                "step": "homeassistant",
+                "key": prefix + "device_measurement_entity_ids",
+                "value": {"battery-power-l1-w": "sensor.power"},
             }
             outputs = page.locator("form").filter(
-                has=page.get_by_label("Entitäten für Planungsergebnisse")
+                has=page.locator(f'[id="field-{prefix}solution_entity_ids"]')
             )
             outputs.locator("summary").click()
-            expect(outputs.locator("li button")).to_have_text("sensor.eos_future_solution")
-            setting = page.locator('[id="field-adapter.homeassistant.config_entity_ids"]')
-            setting.locator("summary").click()
-            expect(setting.locator("li button")).to_have_text("Debuginput_boolean.z6")
-            setting.get_by_label("EOS-Schlüssel").fill("devices/max_batteries")
-            setting.locator("summary").click()
-            expect(setting.locator("li button")).to_have_text("Zyklencounter.z4")
-            setting.get_by_label("EOS-Schlüssel").fill(
-                "devices/batteries/bat1/profile_adjustment/nominal_capacity_wh"
-            )
-            setting.locator("summary").click()
-            expect(setting.locator("li button")).to_have_text("Kapazitätsensor.z7")
-            setting.get_by_label("EOS-Schlüssel").fill("/devices/grid_connection/import_limit_w/")
-            setting.locator("summary").click()
-            expect(setting.locator("li button")).to_have_text("Leistungsgrenzesensor.z9")
-            expect(setting.get_by_label("EOS-Schlüssel")).to_have_value(
-                "/devices/grid_connection/import_limit_w/"
-            )
-            for path in ("general/timezone_override", "prediction/hours", "custom/path"):
-                setting.get_by_label("EOS-Schlüssel").fill(path)
-                setting.locator("summary").click()
-                expect(setting.locator("li button")).to_have_count(0)
-            expect(setting.get_by_label("Entitäts-ID", exact=True)).to_have_value("sensor.manual")
+            expect(outputs.locator("details li button")).to_have_text("sensor.eos_future_solution")
+
+            setting = page.locator(f'[id="field-{prefix}config_entity_ids"]')
+            setting.get_by_text("Entität suchen", exact=True).click()
+            setting.get_by_label("Entitätstyp").select_option("input_text")
+            setting.get_by_role("button", name="Zeitzone input_text.timezone").click()
+            expect(setting.get_by_label("EOS-Schlüssel")).to_have_value("general/timezone_override")
+            expect(setting.locator(".selected-entity")).to_have_count(1)
+            expect(setting.locator(".selected-entity")).to_contain_text("Zeitzone")

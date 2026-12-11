@@ -744,6 +744,36 @@ class TestConfigEOS:
         assert config_eos_file.pvforecast.planes[1].peakpower == 9.9
         assert config_eos_file.general.latitude is None
 
+    @pytest.mark.parametrize("field", ["config_entity_ids", "device_measurement_entity_ids"])
+    def test_removed_home_assistant_mappings_stay_removed(
+        self, config_eos_file: ConfigEOS, field: str
+    ) -> None:
+        """Keep replacements across source reloads, including explicit empty mappings."""
+        path = f"adapter/homeassistant/{field}"
+        write_config_file(
+            config_eos_file,
+            {"adapter": {"homeassistant": {field: {"old": "sensor.from_file"}}}},
+        )
+        config_eos_file.set_nested_value(path, {"temporary": "sensor.from_runtime"})
+        config_eos_file.set_nested_value(path, {"kept": "sensor.kept"})
+        config_eos_file.set_nested_value(f"{path}/kept", "sensor.updated")
+        config_eos_file.merge_settings_from_dict(
+            {"adapter": {"homeassistant": {field: {"new": "sensor.added"}}}}
+        )
+        assert config_eos_file.get_nested_value(path) == {
+            "kept": "sensor.updated",
+            "new": "sensor.added",
+        }
+
+        config_eos_file.set_nested_value(path, {})
+        config_eos_file.update()
+        assert config_eos_file.get_nested_value(path) == {}
+
+        replacement = {"grouped": "sensor.from_group"}
+        config_eos_file.set_nested_value("adapter/homeassistant", {field: replacement})
+        config_eos_file.update()
+        assert config_eos_file.get_nested_value(path) == replacement
+
     def test_revert_settings_restores_backup(self, config_eos_file):
         """Revert restores the backup values even if the config file differs."""
         write_config_file(config_eos_file, {"optimization": {"measurement_max_age_seconds": 200}})

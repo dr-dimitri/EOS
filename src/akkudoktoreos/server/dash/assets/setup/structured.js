@@ -1,4 +1,4 @@
-import { entitySearch } from "./entities.js";
+import { entitySearch, selectedEntity } from "./entities.js";
 
 // Expose common settings as labelled inputs and keep other properties when editing a row.
 const deviceColumns = {
@@ -79,11 +79,13 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
     onChange(rows);
   }
 
-  function validateKeys() {
+  function validateRows() {
     const keys = editor.querySelectorAll("input[data-row-key]");
     keys.forEach((input, i) => {
-      const duplicate = rows.some((row, j) => i !== j && row.key === rows[i].key);
-      input.setCustomValidity(duplicate ? words.duplicate : "");
+      const {key, data} = rows[i];
+      const duplicate = rows.some((row, j) => i !== j && row.key === key);
+      input.setCustomValidity(duplicate ? words.duplicate : mapped && key && !data ?
+        catalog.ui.entityRequired : "");
     });
   }
 
@@ -101,13 +103,17 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
       const inputs = document.createElement("div");
       inputs.className = "setup-row-fields";
       group.append(legend, inputs);
-      let picker;
+      function removeRow() {
+        rows.splice(index, 1);
+        draw();
+        emit();
+        editor.querySelector(".setup-add").focus();
+      }
       if (indexed) {
         const input = control(inputs, device ? words.id : words.key, "text", row.key, key => {
           row.key = key.trim();
-          if (picker) picker.open = false;
           if (device) row.data = {...row.data, device_id: row.key};
-          validateKeys();
+          validateRows();
           emit();
         });
         input.required = true;
@@ -116,17 +122,22 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
         if (keys.options.length) input.setAttribute("list", keys.id);
       }
       if (mapped) {
-        const entityInput = control(inputs, words.entity, "text", row.data, value => {
-          row.data = value.trim();
-          emit();
-        });
-        entityInput.required = true;
-        picker = entitySearch(field, entities, catalog.ui, id => {
-          entityInput.value = id;
+        const selected = document.createElement("div");
+        selected.className = "selected-entities";
+        const removeEmptyRow = button(words.remove, "setup-remove", removeRow);
+        function drawEntity() {
+          selected.replaceChildren();
+          if (row.data) selected.append(selectedEntity(row.data, entities, catalog.ui, removeRow));
+          removeEmptyRow.hidden = Boolean(row.data);
+        }
+        const picker = entitySearch(entities, catalog.ui, id => {
           row.data = id;
+          drawEntity();
+          validateRows();
           emit();
-        }, () => [row.data], {measurementKey: () => row.key});
-        group.append(picker);
+        }, () => [row.data]);
+        drawEntity();
+        group.append(selected, picker, removeEmptyRow);
       } else {
         for (const [label, path, type] of columns) {
           const value = path.split(".").reduce((object, key) => object?.[key], row.data);
@@ -136,16 +147,11 @@ export function structuredEditor(field, draftRows, catalog, onChange, entities) 
             emit();
           });
         }
+        group.append(button(words.remove, "setup-remove", removeRow));
       }
-      group.append(button(words.remove, "setup-remove", () => {
-        rows.splice(index, 1);
-        draw();
-        emit();
-        editor.querySelector(".setup-add").focus();
-      }));
       editor.append(group);
     });
-    validateKeys();
+    validateRows();
     editor.append(button(words.add, "setup-add", () => {
       if (!editor.closest("form")?.reportValidity()) return;
       rows.push({key: "", data: mapped ? "" : plane ? {surface_tilt: 30, surface_azimuth: 180} : {}});

@@ -198,13 +198,18 @@ class TestGuidedSetup:
         assert values["general.longitude"] == coordinates["longitude"]
         assert values["general.timezone_override"] == "Europe/Berlin"
 
-    def test_older_eos_offers_sensor_ids_for_manual_lookup(
+    def test_older_eos_uses_entity_ids_as_catalog(
         self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Preserve ID lookup when the connected EOS predates typed HA metadata."""
+        """Preserve entity lookup across domains when EOS only exposes IDs."""
         config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = [
             "sensor.meter",
             "light.porch",
+            "input_text.timezone",
+            "sensor.eos_plan",
+            "sensor.",
+            ".missing_domain",
+            "missing_separator",
             None,
         ]
         config["devices"]["batteries"] = [{"device_id": "legacy"}]
@@ -221,8 +226,11 @@ class TestGuidedSetup:
         config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = stored
         monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
         state = setup_state("older-eos", 8503, "homeassistant")
-        assert state["legacySensorIds"] == ["sensor.meter"]
-        assert state["entities"] == []
+        assert state["entities"] == [
+            {"id": "sensor.meter", "kind": "state", "name": "sensor.meter"},
+            {"id": "light.porch", "kind": "state", "name": "light.porch"},
+            {"id": "input_text.timezone", "kind": "state", "name": "input_text.timezone"},
+        ]
         field = next(
             field
             for field in state["fields"]

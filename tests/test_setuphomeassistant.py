@@ -74,7 +74,7 @@ class TestHomeCoordinates:
 
 
 class TestSetupEntities:
-    """The picker uses only descriptive metadata matching the adapter's expected units."""
+    """The catalog describes input entities without exposing their states."""
 
     @pytest.mark.parametrize(
         ("entity_id", "state", "attributes", "kind"),
@@ -131,6 +131,9 @@ class TestSetupEntities:
             ("binary_sensor.connected", None, None, None, "boolean"),
             ("switch.charger", None, None, None, "boolean"),
             ("sensor.unknown", None, None, None, "state"),
+            ("camera.garden", None, None, None, "state"),
+            ("input_select.mode", None, None, None, "state"),
+            ("input_text.label", None, None, None, "state"),
         ]
         payload = [
             {
@@ -146,12 +149,14 @@ class TestSetupEntities:
             }
             for key, unit, device_class, state_class, kind in states
         ]
-        payload.extend([
-            {"entity_id": "camera.garden"},
-            {"entity_id": "sensor.eos_plan"},
-            {"entity_id": "input_select.mode", "state": "on"},
-            {"entity_id": "input_text.label", "state": "Ready"},
-        ])
+        payload.extend(
+            [
+                {"entity_id": "sensor.eos_plan"},
+                {"entity_id": "missing_separator"},
+                {"entity_id": "sensor."},
+                {"entity_id": ".missing_domain"},
+            ]
+        )
         supervisor.return_value.json.return_value = payload
         entities = setuphomeassistant.setup_entities()
         assert {entry["id"]: entry["kind"] for entry in entities} == {
@@ -252,7 +257,7 @@ class TestSetupEntities:
 
         config = config_eos.model_dump(mode="json")
         ha = config["adapter"]["homeassistant"]
-        ha["homeassistant_entity_ids"] = ["camera.garden"]
+        ha["homeassistant_entity_ids"] = ["camera.garden", "sensor.power", "sensor.eos_plan"]
         ha["load_emr_entity_ids"] = ["sensor.stored_manual_id"]
         ha["eos_solution_entity_ids"] = ["sensor.eos_solution"]
         monkeypatch.setattr(guidedsetup, "_request", lambda *args, **kwargs: config)
@@ -261,7 +266,10 @@ class TestSetupEntities:
         monkeypatch.setattr(guidedsetup, "requests", Mock(get=TestClient(app).get))
         supervisor.reset_mock()
         supervisor.return_value.json.return_value = [
-            {"entity_id": "sensor.power", "attributes": {"unit_of_measurement": "W"}}
+            {
+                "entity_id": "sensor.power",
+                "attributes": {"unit_of_measurement": "W", "friendly_name": "Power"},
+            }
         ]
         assert "entities" not in guidedsetup.setup_state("eos", 8503, "location")
         state = guidedsetup.setup_action(
@@ -276,7 +284,8 @@ class TestSetupEntities:
         )
         supervisor.assert_called_once()
         assert state["entities"] == [
-            {"id": "sensor.power", "kind": "power", "name": "sensor.power"}
+            {"id": "sensor.power", "kind": "power", "name": "Power"},
+            {"id": "camera.garden", "kind": "state", "name": "camera.garden"},
         ]
         fields = {field["key"]: field for field in state["fields"]}
         assert fields["adapter.homeassistant.load_emr_entity_ids"]["value"] == [
@@ -285,4 +294,3 @@ class TestSetupEntities:
         assert fields["adapter.homeassistant.solution_entity_ids"]["options"] == [
             "sensor.eos_solution"
         ]
-        assert "camera.garden" not in json.dumps(state)

@@ -5,7 +5,7 @@ from typing import Any, Literal, get_args, get_origin
 import requests
 from pydantic import BaseModel, TypeAdapter
 
-from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupInfo
+from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupInfo, is_source_entity_id
 from akkudoktoreos.config.config import ConfigEOS
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
@@ -318,14 +318,16 @@ def _snapshot(
         if step.id == "location":
             state["canImportHomeLocation"] = info.get("available") is True
         else:
-            state["entities"] = info.get("entities", [])
-            if info.get("legacy"):
-                # Older EOS servers expose IDs without units or device classes.
-                # Keep the original meter lookup available as an explicit ID search.
+            entities = {entity["id"]: entity for entity in info.get("entities", [])}
+            if info.get("available") or info.get("legacy"):
+                # Older EOS servers can omit domains or lack the metadata endpoint entirely.
                 ids = config_value(details, "adapter.homeassistant.homeassistant_entity_ids")
-                state["legacySensorIds"] = [
-                    id_ for id_ in _metadata_strings(ids) if id_.startswith("sensor.")
-                ]
+                for entity_id in _metadata_strings(ids):
+                    if is_source_entity_id(entity_id):
+                        entities.setdefault(
+                            entity_id, {"id": entity_id, "name": entity_id, "kind": "state"}
+                        )
+            state["entities"] = list(entities.values())
     if step.id == "finish":
         state["summary"] = _review(details)
     return state
