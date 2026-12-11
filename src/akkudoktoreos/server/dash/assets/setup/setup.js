@@ -55,6 +55,10 @@ async function json(url, body) {
   return result;
 }
 
+function loadLocale(name) {
+  return json(new URL("./locale/" + encodeURIComponent(name) + ".json", import.meta.url));
+}
+
 function notice(message = "", retry, failed = false) {
   const box = byId("notice");
   box.classList.toggle("error", failed);
@@ -74,7 +78,7 @@ function lock(value) {
 }
 
 async function changeLanguage(code) {
-  if (!catalogs.has(code)) catalogs.set(code, await json("./locale/" + encodeURIComponent(code) + ".json"));
+  if (!catalogs.has(code)) catalogs.set(code, await loadLocale(code));
   language = code;
   catalog = catalogs.get(code);
   document.documentElement.lang = code;
@@ -460,7 +464,7 @@ function render() {
 
 async function start() {
   try {
-    languages = await json("./locale/languages.json");
+    languages = await loadLocale("languages");
     const codes = Object.keys(languages);
     const requested = [preference("language"), ...(navigator.languages || [navigator.language]), "en"];
     const code = requested.map((tag) => tag?.toLowerCase().split("-")[0]).find((tag) => codes.includes(tag)) || codes[0];

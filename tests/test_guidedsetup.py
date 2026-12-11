@@ -526,7 +526,7 @@ class TestGuidedSetupRoutes:
         self, api: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """Follow the setup link through Home Assistant ingress and reject non-JSON writes."""
-        from urllib.parse import urljoin
+        from urllib.parse import parse_qs, urljoin, urlsplit
 
         from bs4 import BeautifulSoup
         from fastapi.testclient import TestClient
@@ -549,19 +549,31 @@ class TestGuidedSetupRoutes:
         root = BeautifulSoup(dashboard.text, "html.parser")
         link = root.find("a", string="Guided setup")
         assert link is not None
-        assert urljoin(f"{ingress}/", str(link["href"])) == f"{ingress}/eosdash/setup/"
+        launch_url = urljoin(f"{ingress}/", str(link["href"]))
+        launch = urlsplit(launch_url)
+        assert launch.path == f"{ingress}/eosdash/setup/"
+        versions = parse_qs(launch.query).get("v")
+        assert versions, "The setup link must bypass the page cached before the upgrade"
         assert not link.has_attr("hx-get")
 
-        base = f"{ingress}/eosdash/setup/"
-        index = client.get(base.removeprefix(ingress))
+        index = client.get(launch_url.removeprefix(ingress))
         assert index.status_code == 200
+        assert index.headers["Cache-Control"] == "no-store"
         markup = BeautifulSoup(index.text, "html.parser")
         script = markup.select_one('script[type="module"]')
-        assert script is not None
-        script_url = urljoin(base, str(script["src"]))
-        assert script_url.startswith(base)
-        assert client.get(script_url.removeprefix(ingress)).status_code == 200
-        assert client.get("/eosdash/setup/locale/de.json").json()["ui"]["language"] == "Sprache"
+        stylesheet = markup.select_one('link[rel="stylesheet"]')
+        assert script is not None and stylesheet is not None
+        asset_base = f"{launch.path}assets/{versions[0]}/"
+        assert urljoin(launch_url, str(script["src"])) == f"{asset_base}setup.js"
+        assert urljoin(launch_url, str(stylesheet["href"])) == f"{asset_base}setup.css"
+        asset_path = asset_base.removeprefix(ingress)
+        for name in ("setup.js", "structured.js", "entities.js", "setup.css"):
+            asset = client.get(f"{asset_path}{name}")
+            assert asset.status_code == 200
+            assert asset.headers["Cache-Control"] == "no-cache"
+        assert client.get(f"{asset_path}locale/de.json").json()["ui"]["language"] == "Sprache"
+        assert client.get("/eosdash/setup/assets/stale/setup.js").status_code == 404
+        assert client.get("/eosdash/setup/setup.js").headers["Cache-Control"] == "no-cache"
 
         snapshot = client.get("/eosdash/setup/state", params={"step": "location"})
         assert snapshot.status_code == 200

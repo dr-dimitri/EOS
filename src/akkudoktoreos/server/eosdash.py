@@ -12,13 +12,13 @@ from monsterui.core import FastHTML, Theme
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import HTMLResponse, Response
 from starlette.staticfiles import StaticFiles
 
 from akkudoktoreos.core.coreabc import get_config
 from akkudoktoreos.core.logabc import LOGGING_LEVELS
 from akkudoktoreos.core.logging import logging_track_config
-from akkudoktoreos.core.version import __version__
+from akkudoktoreos.core.version import __version__, hash_files
 
 # Pages
 from akkudoktoreos.server.dash.about import About
@@ -197,6 +197,13 @@ favicon_filepath = Path(__file__).parent.joinpath("dash/assets/favicon/favicon.i
 if not favicon_filepath.exists():
     raise ValueError(f"Does not exist {favicon_filepath}")
 
+# A single revision keeps the setup page, its module imports and translations in sync.
+setup_asset_directory = Path(__file__).parent / "dash/assets/setup"
+setup_files = StaticFiles(directory=setup_asset_directory)
+setup_asset_version = hash_files(
+    sorted(path for path in setup_asset_directory.rglob("*") if path.is_file())
+)[:16]
+
 
 # Add Bokeh headers
 # Get frankenui and tailwind headers via CDN using Theme.green.headers()
@@ -310,7 +317,7 @@ def get_eosdash(request: Request):  # type: ignore
             About(),
             Footer(*eos_server(), request.url.hostname or "localhost"),
             "/eosdash/footer",
-            links={"Guided setup": "eosdash/setup/"},
+            links={"Guided setup": f"eosdash/setup/?v={setup_asset_version}"},
         ),
     )
 
@@ -481,13 +488,24 @@ async def post_guided_setup_action(request: Request) -> Response:
     return JSONResponse(state, headers={"Cache-Control": "no-store"})
 
 
-setup_files = StaticFiles(directory=Path(__file__).parent / "dash/assets/setup")
+@app.get("/eosdash/setup/")
+@app.get("/eosdash/setup/index.html")
+def get_guided_setup_index() -> Response:
+    """Serve the setup page with URLs for the installed asset revision."""
+    index = (setup_asset_directory / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(
+        index.replace("__SETUP_ASSET_VERSION__", setup_asset_version),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/eosdash/setup/{asset:path}")
 async def get_guided_setup_asset(request: Request, asset: str) -> Response:
-    """Serve the standalone assistant and its assets under the same ingress prefix."""
-    return await setup_files.get_response(asset or "index.html", request.scope)
+    """Serve setup assets under the same ingress prefix and revalidate cached copies."""
+    path = asset.removeprefix(f"assets/{setup_asset_version}/")
+    response = await setup_files.get_response(path, request.scope)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.get("/eosdash/wizard")
