@@ -560,6 +560,10 @@ class TestGuidedSetupRoutes:
         assert index.status_code == 200
         assert index.headers["Cache-Control"] == "no-store"
         markup = BeautifulSoup(index.text, "html.parser")
+        dashboard_link = markup.select_one("a#dashboard")
+        favicon = markup.select_one('link[rel="icon"]')
+        assert dashboard_link is not None and dashboard_link["href"] == f"{ingress}/"
+        assert favicon is not None and favicon["href"] == f"{ingress}/favicon.ico"
         script = markup.select_one('script[type="module"]')
         stylesheet = markup.select_one('link[rel="stylesheet"]')
         assert script is not None and stylesheet is not None

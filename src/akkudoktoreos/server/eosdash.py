@@ -2,6 +2,7 @@ import argparse
 import os
 import sys
 import traceback
+from html import escape
 from pathlib import Path
 
 import psutil
@@ -30,6 +31,7 @@ from akkudoktoreos.server.dash.components import Page
 from akkudoktoreos.server.dash.configuration import Configuration, config_options
 from akkudoktoreos.server.dash.context import (
     IngressMiddleware,
+    request_url_for,
     safe_asset_path,
 )
 from akkudoktoreos.server.dash.footer import Footer
@@ -490,11 +492,16 @@ async def post_guided_setup_action(request: Request) -> Response:
 
 @app.get("/eosdash/setup/")
 @app.get("/eosdash/setup/index.html")
-def get_guided_setup_index() -> Response:
-    """Serve the setup page with URLs for the installed asset revision."""
+def get_guided_setup_index(request: Request) -> Response:
+    """Serve the setup page with revisioned asset URLs under the ingress prefix."""
+    root_path = request.scope.get("root_path", "").strip("/")
+    root_path = f"/{root_path}" if root_path else ""
+    asset_url = request_url_for(f"setup/assets/{setup_asset_version}", root_path=root_path)
     index = (setup_asset_directory / "index.html").read_text(encoding="utf-8")
+    index = index.replace("__SETUP_ROOT_PATH__", escape(root_path))
+    index = index.replace("__SETUP_ASSET_URL__", escape(asset_url))
     return HTMLResponse(
-        index.replace("__SETUP_ASSET_VERSION__", setup_asset_version),
+        index,
         headers={"Cache-Control": "no-store"},
     )
 
