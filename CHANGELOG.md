@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc12
+
+### Added
+
+- Guided setup lists devices registered in Home Assistant, discovers supported Shelly devices
+  locally, and checks private IPv4 addresses for Shelly or Fronius. It shows matching profiles and
+  can prepare a reviewable measurement mapping from a Home Assistant device to an existing EOS
+  device.
+- Reset guided setup drafts and return to Start while keeping applied settings.
+
 ## 0.4.0rc11
 
 ### Added

@@ -24,7 +24,7 @@ from typing import Optional
 
 # For development add `.dev` to previous release
 # For release omit `.dev`.
-VERSION_BASE = "0.4.0rc11"
+VERSION_BASE = "0.4.0rc12"
 
 # Project hash of relevant files
 HASH_EOS = ""

@@ -117,6 +117,7 @@ from akkudoktoreos.server.rest.optimizecompatmodels import (
 from akkudoktoreos.server.rest.optimizereport import optimization_report
 from akkudoktoreos.server.rest.presence import router as presence_router
 from akkudoktoreos.server.rest.profile import router as profile_router
+from akkudoktoreos.server.rest.setupdiscovery import router as setup_discovery_router
 from akkudoktoreos.server.rest.pvakkuadaptrest import router as pvadaptive_router
 from akkudoktoreos.server.rest.secrets import (
     is_masked,
@@ -322,6 +323,7 @@ The compatibility optimization API accepts both English and historically German 
 app.include_router(measurement_router)
 app.include_router(presence_router)
 app.include_router(profile_router)
+app.include_router(setup_discovery_router)
 app.include_router(pvadaptive_router)
 
 register_problem_handlers(app)

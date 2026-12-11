@@ -8,7 +8,7 @@
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0.html"
     },
-    "version": "v0.4.0rc11"
+    "version": "v0.4.0rc12"
   },
   "paths": {
     "/v1/measurement/battery-capacity/{battery_id}": {
@@ -812,6 +812,76 @@
                     }
                   ],
                   "title": "Response Delete Profile V1 Profile  Kind   Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/adapter/setup/devices": {
+      "get": {
+        "tags": [
+          "adapter"
+        ],
+        "summary": "Get Setup Devices",
+        "description": "List registered Home Assistant devices and their matching EOS profiles.",
+        "operationId": "get_setup_devices_v1_adapter_setup_devices_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SetupDeviceCandidate"
+                  },
+                  "type": "array",
+                  "title": "Response Get Setup Devices V1 Adapter Setup Devices Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "adapter"
+        ],
+        "summary": "Post Setup Devices",
+        "description": "Search local announcements or check a single private IPv4 address.",
+        "operationId": "post_setup_devices_v1_adapter_setup_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupNetworkSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SetupDeviceCandidate"
+                  },
+                  "type": "array",
+                  "title": "Response Post Setup Devices V1 Adapter Setup Devices Post"
                 }
               }
             }
@@ -18885,6 +18955,86 @@
         "title": "SetupDevice",
         "description": "Registered Home Assistant device with its usable measurement entities."
       },
+      "SetupDeviceCandidate": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "manufacturer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manufacturer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "homeassistant",
+              "network"
+            ],
+            "title": "Source"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/SetupEntity"
+            },
+            "type": "array",
+            "title": "Entities"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/SetupProfileMatch"
+            },
+            "type": "array",
+            "title": "Profiles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "manufacturer",
+          "model",
+          "source",
+          "host",
+          "entities",
+          "profiles"
+        ],
+        "title": "SetupDeviceCandidate",
+        "description": "A discovered device and its matching EOS profiles."
+      },
       "SetupEntity": {
         "properties": {
           "id": {
@@ -18908,6 +19058,52 @@
         ],
         "title": "SetupEntity",
         "description": "Public description of a Home Assistant entity for an EOS input."
+      },
+      "SetupNetworkSearch": {
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "include_network": {
+            "type": "boolean",
+            "title": "Include Network",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "SetupNetworkSearch",
+        "description": "An explicit request to inspect local devices."
+      },
+      "SetupProfileMatch": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "battery",
+              "inverter"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "SetupProfileMatch",
+        "description": "An EOS profile that names the reported device model."
       },
       "StorageControlLimits": {
         "properties": {

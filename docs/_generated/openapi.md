@@ -1,6 +1,6 @@
 # Akkudoktor-EOS
 
-**Version**: `v0.4.0rc11`
+**Version**: `v0.4.0rc12`
 
 <!-- pyml disable line-length -->
 **Description**: This project provides a comprehensive solution for simulating and optimizing an energy system based on renewable energy sources. With a focus on photovoltaic (PV) systems, battery storage (batteries), load management (consumer requirements), heat pumps, electric vehicles, and consideration of electricity price data, this system enables forecasting and optimization of energy flow and costs over a specified period.
@@ -289,6 +289,58 @@ Read Home Assistant setup suggestions without changing the EOS configuration.
 **Responses**:
 
 - **200**: Successful Response
+
+---
+
+## GET /v1/adapter/setup/devices
+
+<!-- pyml disable line-length -->
+**Links**: [local](http://localhost:8503/docs#/default/get_setup_devices_v1_adapter_setup_devices_get), [eos](https://petstore3.swagger.io/?url=https://raw.githubusercontent.com/Akkudoktor-EOS/EOS/refs/heads/main/openapi.json#/default/get_setup_devices_v1_adapter_setup_devices_get)
+<!-- pyml enable line-length -->
+
+Get Setup Devices
+
+<!-- pyml disable line-length -->
+```python
+"""
+List registered Home Assistant devices and their matching EOS profiles.
+"""
+```
+<!-- pyml enable line-length -->
+
+**Responses**:
+
+- **200**: Successful Response
+
+---
+
+## POST /v1/adapter/setup/devices
+
+<!-- pyml disable line-length -->
+**Links**: [local](http://localhost:8503/docs#/default/post_setup_devices_v1_adapter_setup_devices_post), [eos](https://petstore3.swagger.io/?url=https://raw.githubusercontent.com/Akkudoktor-EOS/EOS/refs/heads/main/openapi.json#/default/post_setup_devices_v1_adapter_setup_devices_post)
+<!-- pyml enable line-length -->
+
+Post Setup Devices
+
+<!-- pyml disable line-length -->
+```python
+"""
+Search local announcements or check a single private IPv4 address.
+"""
+```
+<!-- pyml enable line-length -->
+
+**Request Body**:
+
+- `application/json`: {
+  "$ref": "#/components/schemas/SetupNetworkSearch"
+}
+
+**Responses**:
+
+- **200**: Successful Response
+
+- **422**: Validation Error
 
 ---
 

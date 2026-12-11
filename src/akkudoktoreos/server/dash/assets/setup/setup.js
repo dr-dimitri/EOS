@@ -3,6 +3,13 @@ import { entitySearch, selectedEntity } from "./entities.js";
 
 const byId = (id) => document.getElementById(id);
 const coordinateKeys = ["general.latitude", "general.longitude"];
+const deviceMappingKey = "adapter.homeassistant.device_measurement_entity_ids";
+const measurementLabels = new Map([
+  ["soc", "deviceReadingSoc"], ["temperature", "deviceReadingTemperature"],
+  ["energy", "deviceReadingEnergy"], ["energy_wh", "deviceReadingEnergy"],
+  ["positive_integer_wh", "deviceReadingEnergy"], ["power", "deviceReadingPower"],
+  ["positive_power", "deviceReadingPower"]
+]);
 const drafts = new Map();
 const catalogs = new Map();
 let languages;
@@ -11,6 +18,7 @@ let catalog;
 let state;
 let busy = false;
 let pendingHistoryStep = null;
+let deviceDiscovery;
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -68,6 +76,13 @@ function notice(message = "", retry, failed = false) {
   box.classList.toggle("error", failed);
   box.replaceChildren(message);
   if (retry) box.append(button(catalog ? ui("retry") : "Retry / Erneut versuchen", retry));
+}
+
+function progressNotice(message) {
+  const spinner = el("span", undefined, "setup-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  notice(message);
+  byId("notice").prepend(spinner);
 }
 
 function lock(value) {
@@ -381,35 +396,36 @@ async function submit(body) {
   }
 }
 
+function stageSuggestions(suggestions) {
+  const hasCoordinateDraft = coordinateKeys.some(key => drafts.has(key));
+  for (const {key, step, value, expectedValue} of suggestions) {
+    if (drafts.has(key) || (hasCoordinateDraft && coordinateKeys.includes(key))) continue;
+    let fieldValue, source;
+    if (typeof value === "number") {
+      fieldValue = String(value);
+      source = "suggestedLocationSource";
+    } else if (Array.isArray(value)) {
+      fieldValue = value;
+      source = "suggestedEnergySource";
+    } else {
+      fieldValue = Object.entries(value).map(([key, data]) => ({
+        key, data, suggested: !Object.hasOwn(expectedValue ?? {}, key)
+      }));
+    }
+    const draft = {step, value: fieldValue, suggested: true, source};
+    if (expectedValue !== undefined) draft.expectedValue = expectedValue;
+    drafts.set(key, draft);
+  }
+}
+
 async function loadSuggestions() {
   if (busy) return;
   lock(true);
-  const spinner = el("span", undefined, "setup-spinner");
-  spinner.setAttribute("aria-hidden", "true");
-  notice(ui("lookingForSuggestions"));
-  byId("notice").prepend(spinner);
+  progressNotice(ui("lookingForSuggestions"));
   try {
     const result = await json("./suggestions");
     if (!result.available) throw new Error("Setup suggestions unavailable");
-    const hasCoordinateDraft = coordinateKeys.some(key => drafts.has(key));
-    for (const {key, step, value, expectedValue} of result.suggestions) {
-      if (drafts.has(key) || (hasCoordinateDraft && coordinateKeys.includes(key))) continue;
-      let fieldValue, source;
-      if (typeof value === "number") {
-        fieldValue = String(value);
-        source = "suggestedLocationSource";
-      } else if (Array.isArray(value)) {
-        fieldValue = value;
-        source = "suggestedEnergySource";
-      } else {
-        fieldValue = Object.entries(value).map(([key, data]) => ({
-          key, data, suggested: !Object.hasOwn(expectedValue ?? {}, key)
-        }));
-      }
-      const draft = {step, value: fieldValue, suggested: true, source};
-      if (expectedValue !== undefined) draft.expectedValue = expectedValue;
-      drafts.set(key, draft);
-    }
+    stageSuggestions(result.suggestions);
     render();
     if (!byId("suggestion-review-title")) notice(ui("noSetupSuggestions"));
   } catch {
@@ -420,10 +436,138 @@ async function loadSuggestions() {
   }
 }
 
+async function findDevices(search) {
+  if (busy) return;
+  lock(true);
+  progressNotice(ui("deviceDiscoveryInProgress"));
+  try {
+    const result = await json("./devices", search);
+    if (search?.host && deviceDiscovery) {
+      const devices = new Map(deviceDiscovery.devices.map(device => [device.id, device]));
+      for (const device of result.devices) devices.set(device.id, device);
+      deviceDiscovery = {...result, devices: [...devices.values()]};
+    } else {
+      deviceDiscovery = result;
+    }
+    render();
+    if (!result.devices.length && search?.host) notice(ui("deviceDiscoveryNoHostMatch"));
+    else if (!result.devices.length) notice(ui("deviceDiscoveryEmpty"));
+    else notice(ui("deviceDiscoveryComplete").replace("{count}", result.devices.length));
+  } catch (error) {
+    notice(ui(error?.message === "invalid_host" ? "deviceDiscoveryInvalidIp" : "deviceDiscoveryError"), null, true);
+  } finally {
+    lock(false);
+    byId("device-discovery-heading")?.focus();
+  }
+}
+
+async function suggestDevice(deviceId, targetId) {
+  if (busy || drafts.has(deviceMappingKey)) return;
+  lock(true);
+  progressNotice(ui("lookingForSuggestions"));
+  try {
+    const result = await json("./action", {action: "suggest_device", step: "devices", deviceId, targetId});
+    if (!result.available) throw new Error("Device suggestions unavailable");
+    stageSuggestions(result.suggestions);
+    render();
+    notice(ui(drafts.has(deviceMappingKey) ? "deviceDiscoveryDraftReady" : "deviceDiscoveryNoMapping"));
+  } catch {
+    notice(ui("setupSuggestionsUnavailable"), null, true);
+  } finally {
+    lock(false);
+    byId("device-discovery-heading")?.focus();
+  }
+}
+
+function renderDeviceDiscovery(screen) {
+  const section = el("section", undefined, "device-discovery");
+  const heading = el("h2", ui("deviceDiscovery"));
+  heading.id = "device-discovery-heading";
+  heading.tabIndex = -1;
+  section.setAttribute("aria-labelledby", heading.id);
+  const search = el("div", undefined, "device-discovery-controls");
+  search.append(
+    button(ui("deviceDiscoverySearchHome"), () => findDevices()),
+    button(ui("deviceDiscoverySearchNetwork"), () => findDevices({include_network: true}))
+  );
+  const manual = el("form", undefined, "device-discovery-controls");
+  const label = el("label", ui("deviceDiscoveryIp"));
+  label.htmlFor = "device-discovery-ip";
+  const input = el("input");
+  input.id = label.htmlFor;
+  input.required = true;
+  input.spellcheck = false;
+  input.autocomplete = "off";
+  const check = el("button", ui("deviceDiscoveryCheckIp"));
+  check.type = "submit";
+  manual.append(label, input, check);
+  manual.addEventListener("submit", event => {
+    event.preventDefault();
+    const host = input.value.trim();
+    if (host) findDevices({host});
+    else notice(ui("deviceDiscoveryInvalidIp"), null, true);
+  });
+  section.append(heading, search, manual);
+  screen.append(section);
+  if (!deviceDiscovery?.devices.length) return;
+
+  const {devices, targets} = deviceDiscovery;
+  if (drafts.has(deviceMappingKey)) {
+    const pending = el("p", ui("deviceDiscoveryPendingDraft") + " ", "hint");
+    pending.append(stepLink("homeassistant", ui("deviceDiscoveryReviewMapping")));
+    section.append(pending);
+  }
+  const results = el("ul", undefined, "device-discovery-results");
+  for (const device of devices) {
+    const item = el("li");
+    const title = el("h3", device.name);
+    const source = ui(device.source === "homeassistant" ? "deviceDiscoveryHomeAssistant" : "deviceDiscoveryNetwork");
+    const identity = [...new Set([device.manufacturer, device.model, device.host, source]
+      .filter(value => value && value !== device.name))];
+    item.append(title, el("p", identity.join(" · "), "hint"));
+    if (device.profiles.length) {
+      const names = device.profiles.map(profile => profile.name).join(", ");
+      item.append(el("p", ui("deviceDiscoveryProfiles").replace("{profiles}", names)));
+    }
+    if (device.entities.length) {
+      const details = el("details");
+      const entities = el("ul");
+      for (const {name, id, kind} of device.entities) {
+        const label = ui(measurementLabels.get(kind) || "deviceReadingOther");
+        const entity = name === id ? id : `${name} (${id})`;
+        entities.append(el("li", `${entity} · ${label}`));
+      }
+      details.append(el("summary", ui("deviceDiscoveryEntities")), entities);
+      item.append(details);
+    } else {
+      item.append(el("p", ui(device.source === "network" ? "deviceDiscoveryIdentityOnly" : "deviceDiscoveryNoReadings"), "hint"));
+    }
+    if (device.source === "homeassistant" && targets.length &&
+        device.entities.some(entity => ["soc", "temperature"].includes(entity.kind)) && !drafts.has(deviceMappingKey)) {
+      const controls = el("div", undefined, "device-discovery-controls");
+      const target = el("select");
+      target.setAttribute("aria-label", ui("deviceDiscoveryTarget"));
+      target.append(option("", ui("deviceDiscoveryTarget")), ...targets.map(id => option(id, id)));
+      const propose = button(ui("deviceDiscoveryPropose"), () => suggestDevice(device.id, target.value));
+      propose.disabled = true;
+      target.onchange = () => { propose.disabled = !target.value; };
+      controls.append(target, propose);
+      item.append(controls);
+    }
+    results.append(item);
+  }
+  section.append(results);
+}
+
 function renderStart(screen) {
   const automatic = button(ui("automaticPreselection"), loadSuggestions);
   automatic.id = "automatic-preselection";
   screen.append(automatic);
+  if (state.steps.some(step => step.id === "devices")) {
+    const discovery = el("p");
+    discovery.append(stepLink("devices", ui("deviceDiscovery")));
+    screen.append(discovery);
+  }
 
   const steps = new Set([...drafts.values()].filter(draft => draft.suggested).map(draft => draft.step));
   if (!steps.size) return;
@@ -495,6 +639,14 @@ function refreshSaveButton() {
   if (save) save.disabled = drafts.size > 0;
 }
 
+function resetDrafts() {
+  if (busy || (drafts.size && !window.confirm(ui("confirmResetDrafts")))) return;
+  drafts.clear();
+  render();
+  if (state.step === "start") byId("content").focus();
+  else navigate("start");
+}
+
 function render() {
   navigation();
   const index = state.steps.findIndex((item) => item.id === state.step);
@@ -508,6 +660,7 @@ function render() {
   const screen = byId("step");
   screen.replaceChildren(el("h1", step.title), el("p", step.description, "description"));
   if (state.step === "start") renderStart(screen);
+  if (state.step === "devices") renderDeviceDiscovery(screen);
   if (state.step === "location" && state.canImportHomeLocation) {
     screen.append(button(ui("importLocation"), () => {
       const hasDraft = coordinateKeys.some(key => drafts.has(key));
@@ -522,6 +675,7 @@ function render() {
   const actions = byId("actions");
   actions.replaceChildren();
   if (index > 0) actions.append(button(ui("back"), () => navigate(state.steps[index - 1].id)));
+  if (state.step !== "start" || drafts.size) actions.append(button(ui("resetDrafts"), resetDrafts));
   if (index < state.steps.length - 1) {
     actions.append(button(ui(index === 0 ? "begin" : "next"), () => navigate(state.steps[index + 1].id), "primary"));
   } else {

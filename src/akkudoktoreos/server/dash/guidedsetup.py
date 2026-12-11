@@ -29,9 +29,12 @@ from akkudoktoreos.server.dash.wizard import (
     wizard_step,
 )
 from akkudoktoreos.server.rest.secrets import is_masked, is_secret_key
+from akkudoktoreos.server.rest.setupdiscovery import SetupDeviceCandidate
 
 _HOME_ASSISTANT_INFO = TypeAdapter(HomeAssistantSetupInfo)
 _HOME_ASSISTANT_SUGGESTIONS = TypeAdapter(HomeAssistantSetupSuggestions)
+_DEVICE_CANDIDATES = TypeAdapter(list[SetupDeviceCandidate])
+_DEVICE_MAPPING_FIELD = "device_measurement_entity_ids"
 _METER_FIELDS = {
     "grid_import": "grid_import_emr_entity_ids",
     "grid_export": "grid_export_emr_entity_ids",
@@ -107,6 +110,13 @@ class SetupSuggestions(TypedDict):
 
     available: bool
     suggestions: list[SetupSuggestion]
+
+
+class SetupDeviceInventory(TypedDict):
+    """Discovered devices and available EOS measurement targets."""
+
+    devices: list[SetupDeviceCandidate]
+    targets: list[str]
 
 
 def _request(
@@ -262,6 +272,33 @@ def _suggest_device_measurements(
                 mappings[key] = entity_id
                 used_entities.add(entity_id)
     return mappings
+
+
+def _device_mapping_suggestion(
+    config: dict[str, Any], home_devices: list[SetupDevice]
+) -> SetupSuggestion | None:
+    """Propose additional readings for a valid current mapping field."""
+    missing = object()
+    saved = get_nested_value(config, ["adapter", "homeassistant", _DEVICE_MAPPING_FIELD], missing)
+    devices = config.get("devices")
+    if not isinstance(devices, dict) or (
+        saved is not None
+        and (
+            not isinstance(saved, dict)
+            or not all(isinstance(value, str) for value in saved.values())
+        )
+    ):
+        return None
+    original = saved or {}
+    mappings = _suggest_device_measurements(devices, home_devices, original)
+    if mappings == original:
+        return None
+    return {
+        "step": "homeassistant",
+        "key": f"adapter.homeassistant.{_DEVICE_MAPPING_FIELD}",
+        "value": mappings,
+        "expectedValue": saved,
+    }
 
 
 def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
@@ -505,36 +542,77 @@ def setup_suggestions(eos_host: str, eos_port: str | int) -> SetupSuggestions:
                     }
                 )
 
-        field = "device_measurement_entity_ids"
-        saved = adapter.get(field)
-        devices = config.get("devices")
-        if (
-            field in adapter
-            and isinstance(devices, dict)
-            and (
-                saved is None
-                or (
-                    isinstance(saved, dict)
-                    and all(
-                        isinstance(key, str) and isinstance(value, str)
-                        for key, value in saved.items()
-                    )
-                )
-            )
-        ):
-            original = saved or {}
-            mappings = _suggest_device_measurements(devices, home["devices"], original)
-            if mappings != original:
-                suggestions.append(
-                    {
-                        "step": "homeassistant",
-                        "key": f"adapter.homeassistant.{field}",
-                        "value": mappings,
-                        "expectedValue": saved,
-                    }
-                )
+        if (mapping := _device_mapping_suggestion(config, home["devices"])) is not None:
+            suggestions.append(mapping)
 
     return {"available": True, "suggestions": suggestions}
+
+
+def _read_setup_devices(
+    eos_url: str, *, host: str | None = None, include_network: bool = False
+) -> list[SetupDeviceCandidate]:
+    """Fetch and validate device discovery metadata from the connected EOS server."""
+    url = f"{eos_url}/v1/adapter/setup/devices"
+    try:
+        if host is not None:
+            response = requests.post(url, json={"host": host}, timeout=30)
+        elif include_network:
+            response = requests.post(url, json={"include_network": True}, timeout=30)
+        else:
+            response = requests.get(url, timeout=30)
+        if host is not None and response.status_code == 422:
+            raise SetupError("invalid_host", 422)
+        response.raise_for_status()
+        return _DEVICE_CANDIDATES.validate_python(response.json(), strict=True)
+    except (requests.RequestException, ValueError) as error:
+        raise SetupError("unavailable", 502) from error
+
+
+def _device_targets(config: dict[str, Any]) -> list[str]:
+    """List uniquely identified configured devices that accept supported readings."""
+    devices = config.get("devices")
+    if not isinstance(devices, dict):
+        return []
+    targets = list(_device_measurements(devices))
+    names = Counter(normalize_setup_device_name(name) for name, _ in targets)
+    return sorted(
+        name
+        for name, measurements in targets
+        if names[normalize_setup_device_name(name)] == 1
+        and any(kind in {"soc", "temperature"} for _, kind in measurements)
+    )
+
+
+def setup_devices(
+    eos_host: str, eos_port: str | int, *, host: str | None = None, include_network: bool = False
+) -> SetupDeviceInventory:
+    """List discoveries and existing EOS targets for guided setup."""
+    eos_url = f"http://{eos_host}:{eos_port}"
+    devices = _read_setup_devices(eos_url, host=host, include_network=include_network)
+    config = _request("GET", f"{eos_url}/v1/config")
+    return {"devices": devices, "targets": _device_targets(config)}
+
+
+def _suggest_selected_device(eos_url: str, data: dict[str, Any]) -> SetupSuggestions:
+    """Prepare a draft for an explicitly selected HA device and EOS target."""
+    device_id = data.get("deviceId")
+    target_id = data.get("targetId")
+    if not isinstance(device_id, str) or not device_id.startswith("homeassistant:"):
+        raise SetupError("invalid", 400)
+    config = _request("GET", f"{eos_url}/v1/config")
+    if not isinstance(target_id, str) or target_id not in _device_targets(config):
+        raise SetupError("invalid", 400)
+    selected = [
+        device
+        for device in _read_setup_devices(eos_url, include_network=False)
+        if device["source"] == "homeassistant" and device["id"] == device_id
+    ]
+    if len(selected) != 1:
+        return {"available": True, "suggestions": []}
+    mapping = _device_mapping_suggestion(
+        config, [{"name": target_id, "entities": selected[0]["entities"]}]
+    )
+    return {"available": True, "suggestions": [mapping] if mapping else []}
 
 
 def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> dict[str, Any]:
@@ -553,6 +631,8 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
         raise SetupError("invalid", 400)
     eos_url = f"http://{eos_host}:{eos_port}"
     url = f"{eos_url}/v1/config"
+    if data.get("action") == "suggest_device" and step.id == "devices":
+        return dict(_suggest_selected_device(eos_url, data))
     if data.get("action") == "import_home_location" and step.id == "location":
         try:
             config = _request("PUT", f"{eos_url}/v1/adapter/homeassistant/location")

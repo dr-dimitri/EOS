@@ -38,6 +38,7 @@ from akkudoktoreos.server.dash.footer import Footer
 from akkudoktoreos.server.dash.guidedsetup import (
     SetupError,
     setup_action,
+    setup_devices,
     setup_state,
     setup_suggestions,
 )
@@ -485,6 +486,40 @@ def get_guided_setup_suggestions() -> Response:
     except SetupError as exc:
         return JSONResponse({"error": exc.code}, status_code=exc.status_code)
     return JSONResponse(suggestions, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/eosdash/setup/devices")
+def get_guided_setup_devices() -> Response:
+    """List Home Assistant devices for the guided setup."""
+    try:
+        devices = setup_devices(*eos_server())
+    except SetupError as exc:
+        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+    return JSONResponse(devices, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/eosdash/setup/devices")
+async def post_guided_setup_devices(request: Request) -> Response:
+    """Search local devices through the connected EOS server."""
+    if request.headers.get("content-type", "").partition(";")[0] != "application/json":
+        return JSONResponse({"error": "invalid"}, status_code=415)
+    try:
+        data = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "invalid"}, status_code=400)
+    host = data.get("host")
+    include_network = data.get("include_network", False)
+    if host is not None and not isinstance(host, str) or not isinstance(include_network, bool):
+        return JSONResponse({"error": "invalid"}, status_code=400)
+    try:
+        devices = await run_in_threadpool(
+            setup_devices, *eos_server(), host=host, include_network=include_network
+        )
+    except SetupError as exc:
+        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+    return JSONResponse(devices, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/eosdash/setup/action")

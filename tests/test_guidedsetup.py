@@ -3,14 +3,21 @@
 import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import requests
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from akkudoktoreos.adapter.setuphomeassistant import HomeAssistantSetupSuggestions
+from akkudoktoreos.adapter.setuphomeassistant import (
+    DiscoveredSetupDevice,
+    HomeAssistantSetupSuggestions,
+)
 from akkudoktoreos.config.config import ConfigEOS, GeneralSettings
+from akkudoktoreos.devices.profile.batteryprofile import BatteryProfileSettings
 from akkudoktoreos.server.dash import guidedsetup
 from akkudoktoreos.server.dash.guidedsetup import (
     SetupError,
@@ -18,6 +25,8 @@ from akkudoktoreos.server.dash.guidedsetup import (
     setup_state,
     setup_suggestions,
 )
+from akkudoktoreos.server.rest import setupdiscovery
+from akkudoktoreos.server.rest.error import register_problem_handlers
 
 
 @pytest.fixture
@@ -679,6 +688,181 @@ class TestGuidedSetupSuggestions:
         api.assert_not_called()
 
 
+class TestGuidedSetupDeviceDiscovery:
+    """Discovery finds candidates and prepares editable drafts."""
+
+    @pytest.fixture
+    def battery(self) -> DiscoveredSetupDevice:
+        """A device whose Home Assistant name differs from the EOS target."""
+        return {
+            "id": "homeassistant:stable-id",
+            "name": "Utility room storage",
+            "manufacturer": "Example",
+            "model": "Storage 4",
+            "host": None,
+            "source": "homeassistant",
+            "entities": [
+                {"id": "sensor.room_charge", "name": "Charge", "kind": "soc"},
+                {"id": "sensor.room_temperature", "name": "Temperature", "kind": "temperature"},
+                {"id": "sensor.room_power", "name": "Power", "kind": "power"},
+            ],
+        }
+
+    def test_select_device_prepares_draft_without_a_write(
+        self,
+        api: Mock,
+        config: dict[str, Any],
+        battery: DiscoveredSetupDevice,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Use the exact source ID and keep configured and directional inputs intact."""
+        config["devices"]["batteries"] = {
+            "battery-1": {
+                "measurement_keys": ["charge-level", "temperature", "charge-power"],
+                "measurement_key_soc_factor": "charge-level",
+                "measurement_key_temperature_degc": "temperature",
+                "measurement_key_charge_power_w": "charge-power",
+            },
+        }
+        saved = {"charge_level": "sensor.manual_charge"}
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = saved
+        discovery = Mock(return_value=Mock(json=lambda: [{**battery, "profiles": []}]))
+        monkeypatch.setattr(guidedsetup.requests, "get", discovery)
+
+        assert setup_action(
+            "eos",
+            8503,
+            {
+                "action": "suggest_device",
+                "step": "devices",
+                "deviceId": battery["id"],
+                "targetId": "battery-1",
+            },
+        ) == {
+            "available": True,
+            "suggestions": [
+                {
+                    "step": "homeassistant",
+                    "key": "adapter.homeassistant.device_measurement_entity_ids",
+                    "value": {**saved, "temperature": "sensor.room_temperature"},
+                    "expectedValue": saved,
+                }
+            ],
+        }
+        assert saved == {"charge_level": "sensor.manual_charge"}
+        discovery.assert_called_once_with("http://eos:8503/v1/adapter/setup/devices", timeout=30)
+        api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+
+    @pytest.mark.parametrize(
+        ("device_id", "target_id", "reads_configuration"),
+        [
+            ("network:192.168.1.10", "battery-1", False),
+            ("homeassistant:stable-id", "Battery 1", True),
+        ],
+    )
+    def test_reject_invalid_mapping_before_discovery(
+        self,
+        api: Mock,
+        config: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        device_id: str,
+        target_id: str,
+        reads_configuration: bool,
+    ) -> None:
+        """Reject a network source or an ID that only resembles a target."""
+        config["devices"]["batteries"] = {
+            "battery-1": {
+                "measurement_keys": ["charge-level"],
+                "measurement_key_soc_factor": "charge-level",
+            },
+        }
+        discovery = Mock()
+        monkeypatch.setattr(guidedsetup.requests, "get", discovery)
+
+        with pytest.raises(SetupError, match="invalid") as exc:
+            setup_action(
+                "eos",
+                8503,
+                {
+                    "action": "suggest_device",
+                    "step": "devices",
+                    "deviceId": device_id,
+                    "targetId": target_id,
+                },
+            )
+        assert exc.value.status_code == 400
+        if reads_configuration:
+            api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+        else:
+            api.assert_not_called()
+        discovery.assert_not_called()
+
+    def test_core_discovery_uses_selected_sources_and_exact_profile_models(
+        self, battery: DiscoveredSetupDevice, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Use HA by default, scan only when selected, and match declared models."""
+        network_device: DiscoveredSetupDevice = {
+            **battery,
+            "id": "network:192.168.1.10",
+            "source": "network",
+            "name": "Local storage",
+            "model": "Storage 4.0",
+            "host": "192.168.1.10",
+            "entities": [],
+        }
+        home_assistant = Mock(return_value=[battery])
+        network = Mock(return_value=[network_device])
+        store = Mock(
+            list_profiles=Mock(
+                side_effect=lambda model: (
+                    [SimpleNamespace(name="storage-4"), SimpleNamespace(name="storage-40")]
+                    if model is BatteryProfileSettings
+                    else []
+                )
+            ),
+            load=Mock(
+                side_effect=lambda model, name: SimpleNamespace(
+                    battery_model="Example Storage 4" if name == "storage-4" else "Storage 40"
+                )
+            ),
+        )
+        monkeypatch.setattr(setupdiscovery, "discover_setup_homeassistant_devices", home_assistant)
+        monkeypatch.setattr(setupdiscovery, "discover_setup_network_devices", network)
+        monkeypatch.setattr(setupdiscovery, "get_profile_store", lambda: store)
+        app = FastAPI()
+        register_problem_handlers(app)
+        app.include_router(setupdiscovery.router)
+        client = TestClient(app)
+        endpoint = "/v1/adapter/setup/devices"
+        home_result = {**battery, "profiles": [{"kind": "battery", "name": "storage-4"}]}
+        network_result = {**network_device, "profiles": []}
+
+        inventory = client.get(endpoint, params={"include_network": "true", "host": "192.168.1.10"})
+        assert inventory.status_code == 200
+        assert inventory.json() == [home_result]
+        assert inventory.headers["Cache-Control"] == "no-store"
+        form = client.post(endpoint, data={"host": "192.168.1.10"})
+        assert form.status_code in {415, 422}
+        non_json_request = client.post(
+            endpoint,
+            json={"host": "192.168.1.10"},
+            headers={"content-type": "application/example+json"},
+        )
+        assert non_json_request.status_code == 415
+        assert non_json_request.headers["content-type"] == "application/problem+json"
+        network.assert_not_called()
+
+        scan = client.post(endpoint, json={"include_network": True})
+        assert scan.status_code == 200
+        assert scan.json() == [network_result, home_result]
+        assert scan.headers["Cache-Control"] == "no-store"
+        manual = client.post(endpoint, json={"host": "192.168.1.10"})
+        assert manual.status_code == 200
+        assert manual.json() == [network_result]
+        assert home_assistant.call_count == 2
+        assert network.call_args_list == [call(None), call("192.168.1.10")]
+
+
 class TestGuidedSetupCatalogs:
     """Every published language can render every supported setup field and step."""
 
@@ -726,7 +910,6 @@ class TestGuidedSetupRoutes:
         from urllib.parse import parse_qs, urljoin, urlsplit
 
         from bs4 import BeautifulSoup
-        from fastapi.testclient import TestClient
 
         from akkudoktoreos.server.dash import context, footer
 
@@ -787,6 +970,38 @@ class TestGuidedSetupRoutes:
         assert suggestions.json() == {"available": False, "suggestions": []}
         assert suggestions.headers["Cache-Control"] == "no-store"
         assert api.call_count == call_count
+
+        inventory = Mock(return_value=Mock(status_code=200, json=lambda: []))
+        discovery = Mock(return_value=Mock(status_code=200, json=lambda: []))
+        monkeypatch.setattr(guidedsetup.requests, "get", inventory)
+        monkeypatch.setattr(guidedsetup.requests, "post", discovery)
+        devices = client.get(
+            "/eosdash/setup/devices", params={"include_network": "true", "host": "192.168.1.10"}
+        )
+        assert devices.status_code == 200
+        assert devices.headers["Cache-Control"] == "no-store"
+        assert devices.json() == {"devices": [], "targets": []}
+        assert inventory.call_args.args[0].endswith("/v1/adapter/setup/devices")
+        assert not inventory.call_args.kwargs.get("params")
+        discovery.assert_not_called()
+
+        rejected = client.post("/eosdash/setup/devices", data={"host": "192.168.1.10"})
+        assert rejected.status_code == 415
+        discovery.assert_not_called()
+        for payload in ({"include_network": True}, {"host": "192.168.1.10"}):
+            devices = client.post("/eosdash/setup/devices", json=payload)
+            assert devices.status_code == 200
+            assert devices.headers["Cache-Control"] == "no-store"
+            assert devices.json() == {"devices": [], "targets": []}
+            assert discovery.call_args.args[0].endswith("/v1/adapter/setup/devices")
+            assert discovery.call_args.kwargs["json"] == payload
+            assert api.call_args.args[0] == "GET"
+        discovery.return_value.status_code = 422
+        invalid_host = client.post("/eosdash/setup/devices", json={"host": "example.com"})
+        assert invalid_host.status_code == 422
+        assert invalid_host.json() == {"error": "invalid_host"}
+
+        call_count = api.call_count
         rejected = client.post("/eosdash/setup/action", data={"action": "save", "step": "finish"})
         assert rejected.status_code == 415
         assert api.call_count == call_count

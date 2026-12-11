@@ -12,6 +12,7 @@ Keep these tests few and coarse; test the logic of the pages in unit tests.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any, Iterator, Literal
 from urllib.parse import parse_qs, urlsplit
@@ -400,6 +401,137 @@ class TestEOSdashInBrowser:
                 "wurde inzwischen geändert"
             )
             expect(longitude).to_have_value("17.2")
+
+            reset_requests: list[str] = []
+            page.on("request", lambda request: reset_requests.append(request.method))
+            reset = page.get_by_role("button", name="Entwürfe zurücksetzen")
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            reset.click()
+            expect(page).to_have_url(re.compile(r"#location$"))
+            expect(longitude).to_have_value("17.2")
+
+            page.once("dialog", lambda dialog: dialog.accept())
+            reset.click()
+            expect(automatic).to_be_visible()
+            expect(page).to_have_url(re.compile(r"#start$"))
+            expect(review).to_have_count(0)
+            navigation.get_by_role("link", name="Standort").click()
+            expect(latitude).to_have_value("")
+            expect(longitude).to_have_value("")
+            navigation.get_by_role("link", name="Home Assistant").click()
+            expect(saved_row).to_be_visible()
+            expect(exports.locator(".selected-entity")).to_have_count(0)
+            expect(page.locator(f'[id="field-{import_key}"] .selected-entity')).to_have_count(0)
+            expect(mapping.locator(".selected-entity")).to_have_count(1)
+            assert reset_requests and set(reset_requests) == {"GET"}
+
+    def test_guided_device_discovery_prepares_a_reviewable_mapping(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Discover HA and network devices and review a suggested mapping before applying it."""
+        from playwright.sync_api import expect
+
+        mapping_key = "adapter.homeassistant.device_measurement_entity_ids"
+        steps = ["start", "devices", "homeassistant", "finish"]
+        fields = {
+            "homeassistant": [{"key": mapping_key, "kind": "json", "widget": "map", "value": {}}]
+        }
+        ha_device: dict[str, Any] = {
+            "id": "homeassistant:ha-battery",
+            "name": "Garage battery",
+            "manufacturer": "KOSTAL",
+            "model": "PLENTICORE plus",
+            "source": "homeassistant",
+            "host": None,
+            "entities": [{"id": "sensor.garage_charge", "name": "Charge level", "kind": "soc"}],
+            "profiles": [{"kind": "inverter", "name": "KOSTAL PLENTICORE plus"}],
+        }
+        network_device: dict[str, Any] = {
+            "id": "network:192.168.1.55",
+            "name": "Solar inverter",
+            "manufacturer": "Fronius",
+            "model": "Symo",
+            "source": "network",
+            "host": "192.168.1.55",
+            "entities": [],
+            "profiles": [],
+        }
+        actions: list[object] = []
+
+        def route_state(route: Route) -> None:
+            step = parse_qs(urlsplit(route.request.url).query)["step"][0]
+            route.fulfill(
+                json={
+                    "step": step,
+                    "steps": [{"id": key, "pending": False} for key in steps],
+                    "fields": fields.get(step, []),
+                }
+            )
+
+        def route_devices(route: Route) -> None:
+            if route.request.method == "GET":
+                devices = [ha_device]
+            else:
+                assert route.request.method == "POST"
+                body = route.request.post_data_json
+                assert body in ({"include_network": True}, {"host": "192.168.1.55"})
+                devices = [network_device] if "host" in body else [ha_device, network_device]
+            route.fulfill(json={"devices": devices, "targets": ["garage"]})
+
+        def route_action(route: Route) -> None:
+            actions.append(route.request.post_data_json)
+            route.fulfill(
+                json={
+                    "available": True,
+                    "suggestions": [
+                        {
+                            "key": mapping_key,
+                            "step": "homeassistant",
+                            "value": {"garage-soc-factor": "sensor.garage_charge"},
+                            "expectedValue": {},
+                        }
+                    ],
+                }
+            )
+
+        with chromium.new_page(locale="de-DE") as page:
+            page.route("**/setup/state?*", route_state)
+            page.route("**/setup/devices", route_devices)
+            page.route("**/setup/action", route_action)
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#start")
+            page.get_by_role("link", name="Geräte finden").click()
+            discovery = page.get_by_role("region", name="Geräte finden")
+            discovery.get_by_role("button", name="Home Assistant durchsuchen", exact=True).click()
+            expect(discovery.get_by_text("Garage battery")).to_be_visible()
+            expect(
+                discovery.get_by_text("Passende EOS-Profile: KOSTAL PLENTICORE plus")
+            ).to_be_visible()
+            discovery.get_by_text("Entitäten anzeigen").click()
+            expect(discovery.get_by_text("sensor.garage_charge")).to_contain_text("Ladezustand")
+            expect(discovery.get_by_text("Solar inverter")).to_have_count(0)
+
+            discovery.get_by_role(
+                "button", name="Home Assistant und lokales Netzwerk durchsuchen"
+            ).click()
+            expect(discovery.get_by_text("Solar inverter")).to_be_visible()
+            discovery.get_by_label("Private IPv4-Adresse").fill("192.168.1.55")
+            discovery.get_by_role("button", name="IP prüfen").click()
+            expect(discovery.get_by_text("192.168.1.55", exact=False)).to_be_visible()
+            expect(discovery.get_by_text("Garage battery")).to_be_visible()
+            discovery.get_by_label("Vorhandenes EOS-Gerät auswählen").select_option("garage")
+            discovery.get_by_role("button", name="Messzuordnung vorschlagen").click()
+            discovery.get_by_role("link", name="Messzuordnung prüfen").click()
+            expect(page.locator(f'[id="field-{mapping_key}"]')).to_contain_text(
+                "sensor.garage_charge"
+            )
+            assert actions == [
+                {
+                    "action": "suggest_device",
+                    "step": "devices",
+                    "deviceId": "homeassistant:ha-battery",
+                    "targetId": "garage",
+                }
+            ]
 
     def test_import_home_coordinates_preserves_other_drafts(
         self, chromium: Browser, servers: dict[str, Any]

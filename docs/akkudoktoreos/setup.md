@@ -29,6 +29,17 @@ it is correct. The assistant keeps your existing edits and meter selections.
 In the Home Assistant add-on, choose **Use Home Assistant location** in the **Location** step
 to apply the home latitude and longitude together. You can edit either coordinate afterwards.
 
+Choose **Find devices** from **Start** or open the discovery section in **Devices**. **Search Home
+Assistant** lists devices registered in Home Assistant. **Search Home Assistant and the local
+network** also looks for Shelly Gen2 and later. That search requires the EOS process to receive
+local discovery traffic. Enter a private IPv4 address to check for Shelly (including Gen1) or
+Fronius with the Solar API enabled.
+
+Results show the source, available device details, compatible Home Assistant readings, and any EOS
+profile whose model exactly matches the reported device. If a Home Assistant device provides a
+supported reading, select an existing EOS target to prepare a measurement mapping. Review that
+draft in the **Home Assistant** step and apply it when the source and target are correct.
+
 In the **Home Assistant** step, open **Find an entity** and choose an entity type, such as
 `sensor` or `input_number`. You can combine that filter with a search by friendly name or
 entity ID. For meter readings, choose a cumulative energy sensor measured in kWh and check
@@ -38,7 +49,8 @@ remove that entity.
 
 Choose **Apply change** to send a field to EOS. Changing steps or switching languages keeps
 edits in the open page. The final review links back to each topic, lists unapplied changes and
-lets you save the configuration file. EOS uses applied changes immediately. Leaving the page
+lets you save the configuration file. Choose **Reset drafts** to discard all unapplied changes
+and return to the first step. EOS uses applied changes immediately. Leaving the page
 discards unapplied edits. Reopening the assistant restores the language and last step in the
 same browser.
 

@@ -21,6 +21,17 @@ def supervisor(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return get
 
 
+@pytest.fixture
+def websocket(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Simulate a connection on the local Supervisor socket."""
+    sock = MagicMock()
+    monkeypatch.setattr(setuphomeassistant.socket, "create_connection", Mock(return_value=sock))
+    connection = MagicMock()
+    connection.__enter__.return_value = connection
+    monkeypatch.setattr(setuphomeassistant, "connect", Mock(return_value=connection))
+    return connection
+
+
 class TestHomeCoordinates:
     """Only valid, complete coordinates from Home Assistant reach the location step."""
 
@@ -299,16 +310,6 @@ class TestSetupEntities:
 class TestSetupSuggestions:
     """Gather usable Home Assistant setup values without applying them."""
 
-    @pytest.fixture
-    def websocket(self, monkeypatch: pytest.MonkeyPatch) -> Mock:
-        """Simulate a connection on the local Supervisor socket."""
-        sock = MagicMock()
-        monkeypatch.setattr(setuphomeassistant.socket, "create_connection", Mock(return_value=sock))
-        connection = MagicMock()
-        connection.__enter__.return_value = connection
-        monkeypatch.setattr(setuphomeassistant, "connect", Mock(return_value=connection))
-        return connection
-
     def test_reads_energy_roles_and_registered_measurements(
         self, supervisor: Mock, websocket: Mock, config_eos: ConfigEOS
     ) -> None:
@@ -541,5 +542,132 @@ class TestSetupSuggestions:
             "meters": {},
             "devices": [],
         }
+        supervisor.assert_not_called()
+        websocket.recv.assert_not_called()
+
+
+class TestDiscoverSetupHomeAssistantDevices:
+    """Discover registered HA devices and safe measurement metadata across vendors."""
+
+    def test_inventory_keeps_enabled_devices_without_readings(
+        self, supervisor: Mock, websocket: Mock
+    ) -> None:
+        """Expose identity and useful readings while excluding private or hidden data."""
+        devices = [
+            {
+                "id": "meter",
+                "name": "Factory meter",
+                "name_by_user": "Zähler",
+                "manufacturer": "Shelly",
+                "model": "3EM",
+                "configuration_url": "private-device-url",
+            },
+            {"id": "disabled", "name": "Disabled", "disabled_by": "user"},
+            {"id": "custom", "name": "", "manufacturer": "", "model": "EV Charger"},
+            {"id": "camera", "name": "Camera", "manufacturer": "Other"},
+        ]
+        entries = [
+            {"entity_id": "sensor.meter_energy", "device_id": "meter"},
+            {"entity_id": "sensor.meter_power", "device_id": "meter"},
+            {"entity_id": "sensor.hidden", "device_id": "meter", "hidden_by": "user"},
+            {"entity_id": "sensor.disabled", "device_id": "meter", "disabled_by": "user"},
+            {"entity_id": "sensor.offline", "device_id": "meter"},
+            {"entity_id": "sensor.ambiguous", "device_id": "meter"},
+            {"entity_id": "sensor.ambiguous", "device_id": "camera"},
+        ]
+        power = {"device_class": "power", "unit_of_measurement": "W"}
+        states = [
+            {
+                "entity_id": "sensor.meter_energy",
+                "state": "0",
+                "attributes": {"unit_of_measurement": "kWh", "state_class": "total_increasing"},
+            },
+            {
+                "entity_id": "sensor.meter_power",
+                "state": "-25",
+                "attributes": {**power, "friendly_name": "Power", "private": "private-attribute"},
+            },
+            *(
+                {
+                    "entity_id": f"sensor.{name}",
+                    "state": "unavailable" if name == "offline" else "20",
+                    "attributes": power,
+                }
+                for name in ("hidden", "disabled", "offline", "ambiguous")
+            ),
+        ]
+        supervisor.return_value.json.return_value = states
+        websocket.recv.side_effect = [
+            '{"type": "auth_required"}',
+            '{"type": "auth_ok"}',
+            json.dumps({"id": 2, "type": "result", "success": True, "result": entries}),
+            json.dumps({"id": 1, "type": "result", "success": True, "result": devices}),
+        ]
+
+        inventory = setuphomeassistant.discover_setup_homeassistant_devices()
+
+        assert inventory == [
+            {
+                "id": "homeassistant:camera",
+                "name": "Camera",
+                "manufacturer": "Other",
+                "model": None,
+                "source": "homeassistant",
+                "host": None,
+                "entities": [],
+            },
+            {
+                "id": "homeassistant:custom",
+                "name": "EV Charger",
+                "manufacturer": None,
+                "model": "EV Charger",
+                "source": "homeassistant",
+                "host": None,
+                "entities": [],
+            },
+            {
+                "id": "homeassistant:meter",
+                "name": "Zähler",
+                "manufacturer": "Shelly",
+                "model": "3EM",
+                "source": "homeassistant",
+                "host": None,
+                "entities": [
+                    {"id": "sensor.meter_energy", "name": "sensor.meter_energy", "kind": "energy"},
+                    {"id": "sensor.meter_power", "name": "Power", "kind": "power"},
+                ],
+            },
+        ]
+        assert [json.loads(call.args[0])["type"] for call in websocket.send.call_args_list] == [
+            "auth",
+            "config/device_registry/list",
+            "config/entity_registry/list",
+        ]
+        assert [call.args[0] for call in supervisor.call_args_list] == [
+            "http://supervisor/core/api/states"
+        ]
+
+    def test_unavailable_states_leave_inventory_devices_intact(
+        self, supervisor: Mock, websocket: Mock
+    ) -> None:
+        """Keep registry identities when Home Assistant cannot supply live states."""
+        supervisor.side_effect = requests.Timeout()
+        websocket.recv.side_effect = [
+            '{"type": "auth_required"}',
+            '{"type": "auth_ok"}',
+            '{"id": 1, "type": "result", "success": true, "result": [{"id": "charger"}]}',
+            '{"id": 2, "type": "result", "success": true, "result": '
+            '[{"entity_id": "sensor.charger", "device_id": "charger"}]}',
+        ]
+        result = setuphomeassistant.discover_setup_homeassistant_devices()
+        assert [device["id"] for device in result] == ["homeassistant:charger"]
+        assert result[0]["entities"] == []
+
+    def test_standalone_eos_has_no_home_assistant_devices(
+        self, supervisor: Mock, websocket: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Avoid Supervisor calls when Home Assistant is not connected."""
+        monkeypatch.delenv("SUPERVISOR_TOKEN")
+        assert setuphomeassistant.discover_setup_homeassistant_devices() == []
         supervisor.assert_not_called()
         websocket.recv.assert_not_called()
