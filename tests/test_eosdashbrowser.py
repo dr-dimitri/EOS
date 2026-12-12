@@ -21,7 +21,7 @@ import pytest
 import requests
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, ConsoleMessage, Page, Route
+    from playwright.sync_api import Browser, ConsoleMessage, Dialog, Page, Route
 
 pytestmark = pytest.mark.browser
 
@@ -263,7 +263,16 @@ class TestEOSdashInBrowser:
             writes: list[str] = []
             page.on("request", lambda request: writes.append(request.method))
             page.goto(f"{servers['eosdash_server']}/eosdash/setup/#location")
+            page.get_by_label("Latitude (°)", exact=True).fill("12")
+            prompts: list[str] = []
+
+            def confirm(dialog: Dialog) -> None:
+                prompts.append(dialog.message)
+                dialog.accept()
+
+            page.once("dialog", confirm)
             page.get_by_role("button", name="Suggest this device’s location").click()
+            assert len(prompts) == 1 and "Home Assistant" not in prompts[0]
             expect(page.get_by_label("Latitude (°)", exact=True)).to_have_value("51.4824")
             expect(page.get_by_label("Longitude (°)", exact=True)).to_have_value("0")
             assert set(writes) == {"GET"}
@@ -303,6 +312,22 @@ class TestEOSdashInBrowser:
             expect(windows.get_by_role("status")).to_have_text("Änderung übernommen")
             expect(windows.get_by_label("Wert")).to_have_value("0.32")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+            # Existing tariff windows may explicitly leave a price unset.
+            data["value"] = [
+                {"start_time": "00:00:00", "duration": "12 hours", "value": None},
+                {"start_time": "12:00:00", "duration": "12 hours", "value": 0.32},
+            ]
+            assert page.request.post(submitted.value.url, data=data).ok
+            page.reload()
+            windows.get_by_label("Wert").last.fill("0.31")
+            assert windows.evaluate("form => form.checkValidity()")
+            with page.expect_request("**/setup/action") as edited:
+                windows.get_by_role("button", name="Änderung übernehmen").click()
+            prices = edited.value.post_data_json
+            assert isinstance(prices, dict)
+            assert [row["value"] for row in prices["value"]] == [None, 0.31]
+            expect(windows.get_by_role("status")).to_have_text("Änderung übernommen")
 
     def test_setup_wizard_shows_provider_settings(self, dash: DashPage) -> None:
         """Selecting a provider in the setup wizard shows its settings, which work in the wizard."""
@@ -389,6 +414,7 @@ class TestEOSdashInBrowser:
 
             def route_action(route: Route) -> None:
                 writes.append(route.request.post_data_json)
+                fields["location"][1]["value"] = 18.5
                 route.fulfill(status=409, json={"error": "suggestion_conflict"})
 
             page.route("**/setup/state?*", route_state)
@@ -465,6 +491,9 @@ class TestEOSdashInBrowser:
             expect(page).to_have_url(re.compile(r"#location$"))
             expect(longitude).to_have_value("17.2")
 
+            longitude_form.get_by_role("button", name="Änderung verwerfen").click()
+            expect(longitude).to_have_value("18.5")
+            expect(latitude).to_have_value("0")
             page.once("dialog", lambda dialog: dialog.accept())
             reset.click()
             expect(automatic).to_be_visible()
@@ -472,7 +501,7 @@ class TestEOSdashInBrowser:
             expect(review).to_have_count(0)
             navigation.get_by_role("link", name="Standort").click()
             expect(latitude).to_have_value("")
-            expect(longitude).to_have_value("")
+            expect(longitude).to_have_value("18.5")
             navigation.get_by_role("link", name="Home Assistant").click()
             expect(saved_row).to_be_visible()
             expect(exports.locator(".selected-entity")).to_have_count(0)
@@ -545,6 +574,56 @@ class TestEOSdashInBrowser:
                 ["sensor.import", "sensor.export"]
             )
             assert writes == list(meters)
+
+    def test_guided_late_meter_suggestions(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """A quick start keeps active edits and still receives the other meter suggestions."""
+        from playwright.sync_api import expect
+
+        keys = [
+            f"adapter.homeassistant.grid_{role}_emr_entity_ids" for role in ("import", "export")
+        ]
+        fields = [{"key": key, "kind": "multiselect", "value": []} for key in keys]
+        pending: list[Route] = []
+
+        def respond(route: Route) -> None:
+            step = parse_qs(urlsplit(route.request.url).query)["step"][0]
+            route.fulfill(
+                json={
+                    "step": step,
+                    "homeAssistantAvailable": True,
+                    "steps": [{"id": name} for name in ("start", "homeassistant", "finish")],
+                    "fields": fields if step == "homeassistant" else [],
+                }
+            )
+
+        with chromium.new_page(locale="en-US") as page:
+            page.route("**/setup/state?*", respond)
+            page.route("**/setup/suggestions", lambda route: pending.append(route))
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#start")
+            page.get_by_role("button", name="Start setup").click()
+            meter = page.locator(f'[id="field-{keys[0]}"]')
+            meter.locator("summary").click()
+            meter.locator('input[type="text"]').fill("sensor.manual")
+            meter.locator(".entity-manual button").click()
+            pending[0].fulfill(
+                json={
+                    "available": True,
+                    "suggestions": [
+                        {
+                            "step": "homeassistant",
+                            "key": key,
+                            "value": [f"sensor.auto_{i}"],
+                            "expectedValue": [],
+                        }
+                        for i, key in enumerate(keys)
+                    ],
+                }
+            )
+            expect(page.locator(".selected-entity > span")).to_have_text(
+                ["sensor.manual", "sensor.auto_1"]
+            )
 
     def test_guided_device_from_search_and_custom_profile(
         self, chromium: Browser, servers: dict[str, Any]

@@ -193,7 +193,16 @@ class TestGuidedSetup:
         self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Suggest known keys and PV entities without requiring an active HA connection."""
-        config["measurement"]["keys"] = ["meter"]
+        config["measurement"].update(
+            keys=["meter", "power", "production", "watthours", "grid"],
+            channels={
+                "meter": {"quantity": "cumulative_energy", "unit": "kWh"},
+                "power": {"quantity": "power", "unit": "W"},
+                "watthours": {"quantity": "cumulative_energy", "unit": "Wh"},
+            },
+            grid_import_emr_keys=["grid"],
+            pv_production_emr_keys=["production"],
+        )
         config["adapter"]["homeassistant"]["load_emr_entity_ids"] = ["sensor.house"]
         fields = setup_state("eos", 8503, "measurements")["fields"]
         load = next(field for field in fields if field["key"] == "measurement.load_emr_keys")

@@ -51,6 +51,7 @@
     "locationImported": "Breiten- und Längengrad aus Home Assistant übernommen.",
     "locationError": "Der Standort konnte nicht übernommen werden. Prüfe den Standort in Home Assistant oder gib die Koordinaten hier ein.",
     "replaceCoordinateDrafts": "Die noch offenen Koordinaten durch den Standort aus Home Assistant ersetzen?",
+    "replaceWithDeviceLocation": "Die noch offenen Koordinaten durch den Standort dieses Geräts ersetzen?",
     "dashboard": "Dashboard",
     "navigation": "Einrichtungsschritte",
     "stepCount": "Schritt {current} von {total}",

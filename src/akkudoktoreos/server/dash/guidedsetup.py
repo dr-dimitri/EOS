@@ -18,10 +18,15 @@ from akkudoktoreos.adapter.setuphomeassistant import (
 from akkudoktoreos.config.config import ConfigEOS, GeneralSettings
 from akkudoktoreos.config.configabc import ConfigSaveMode
 from akkudoktoreos.devices.settings.batterysettings import BATTERY_DEFAULT_PROFILE
-from akkudoktoreos.devices.settings.homeappliancesettings import HomeApplianceCommonSettings
+from akkudoktoreos.devices.settings.homeappliancesettings import (
+    HomeApplianceCommonSettings,
+)
 from akkudoktoreos.devices.settings.invertersettings import INVERTER_DEFAULT_PROFILE
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
-from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
+from akkudoktoreos.server.dash.configuration import (
+    create_config_details,
+    get_nested_value,
+)
 from akkudoktoreos.server.dash.uihints import UI_HINTS
 from akkudoktoreos.server.dash.wizard import (
     WIZARD_STEPS,
@@ -209,6 +214,35 @@ def _metadata_strings(value: object) -> list[str]:
     return [entry for entry in value if isinstance(entry, str) and entry]
 
 
+def _load_meter_options(config: dict[str, Any]) -> list[str]:
+    """Suggest cumulative kWh meters without repurposing grid or PV readings."""
+    measurements = config["measurement"]
+    home: dict[str, Any] = get_nested_value(config, ["adapter", "homeassistant"], {})
+    if not isinstance(home, dict):
+        home = {}
+    channels = measurements.get("channels")
+    excluded = {
+        key
+        for role, field in _METER_FIELDS.items()
+        if role != "load"
+        for key in (
+            _metadata_strings(measurements.get(f"{role}_emr_keys"))
+            + _metadata_strings(home.get(field))
+        )
+    }
+    if isinstance(channels, dict):
+        for key, channel in channels.items():
+            if (
+                not isinstance(channel, dict)
+                or channel.get("quantity") != "cumulative_energy"
+                or channel.get("unit") != "kWh"
+            ):
+                excluded.add(key)
+    keys = _metadata_strings(measurements.get("keys"))
+    keys.extend(_metadata_strings(home.get("load_emr_entity_ids")))
+    return [key for key in keys if key not in excluded]
+
+
 def _device_measurements(
     devices: dict[str, Any],
 ) -> Iterator[tuple[str, list[tuple[str, str]]]]:
@@ -368,10 +402,7 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
         options = list(ConfigSaveMode)
         widget = "select"
     elif key == "measurement.load_emr_keys":
-        options = _metadata_strings(config_value(details, "measurement.keys"))
-        options.extend(
-            _metadata_strings(config_value(details, "adapter.homeassistant.load_emr_entity_ids"))
-        )
+        options = _load_meter_options(config)
         widget = "select_list"
     elif key in {"elecprice.energycharts.bidding_zone", "feedintariff.energycharts.bidding_zone"}:
         options = list(EnergyChartsBiddingZones)

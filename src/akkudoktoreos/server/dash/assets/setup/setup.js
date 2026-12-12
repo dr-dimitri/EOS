@@ -16,6 +16,7 @@ let state;
 let busy = false;
 let pendingHistoryStep = null;
 let checkedSuggestions = false;
+let automaticSearch = null;
 const discovery = {devices: null, filter: "", selectedId: null, networkOpen: false, showSensors: false};
 
 function preference(name, value) {
@@ -72,6 +73,7 @@ function lock(value) {
   busy = value;
   for (const id of ["navigation", "step", "actions", "language"]) byId(id).inert = value;
   byId("step").setAttribute("aria-busy", String(value));
+  if (!value && automaticSearch?.results) showAutomaticSuggestions();
   if (!value && pendingHistoryStep !== null) {
     const target = pendingHistoryStep;
     pendingHistoryStep = null;
@@ -217,6 +219,7 @@ function fieldForm(field) {
   tools.append(apply, discard, dirty);
   tools.hidden = !draft;
   function edit(value) {
+    automaticSearch?.edited.add(field.key);
     current = value;
     const changes = {...draftDetails, step: state.step, value};
     delete changes.suggested;
@@ -460,14 +463,24 @@ async function submit(...updates) {
     else if (body.key && feedback) feedback.textContent = ui("applied");
     else notice(ui(importing ? "locationImported" : body.action === "save" ? "saved" : "applied"));
   } catch (error) {
-    if (updates.length > 1) render();
+    const conflict = error?.message === "suggestion_conflict";
+    if (conflict) {
+      // Discarding a conflicting draft must reveal the current server value.
+      try {
+        state = await json("./state?step=" + encodeURIComponent(state.step));
+      } catch {
+        notice(ui("loadError"), () => navigate(state.step, false), true);
+        return;
+      }
+    }
+    if (updates.length > 1 || conflict) render();
     const feedback = document.getElementById("feedback-" + body.key);
     if (body.key && feedback) {
       notice(updates.length > 1 ? ui("applyStopped") : "", null, true);
       feedback.classList.add("error");
       feedback.scrollIntoView({block: "center"});
-      feedback.textContent = ui(error?.message === "suggestion_conflict" ? "suggestionConflict" : "updateError");
-    } else if (error?.message === "suggestion_conflict") notice(ui("suggestionConflict"), null, true);
+      feedback.textContent = ui(conflict ? "suggestionConflict" : "updateError");
+    } else if (conflict) notice(ui("suggestionConflict"), null, true);
     else notice(ui(importing ? "locationError" : body.action === "save" ? "saveError" : "updateError"), null, true);
   } finally {
     lock(false);
@@ -496,26 +509,67 @@ function stageSuggestions(suggestions) {
   }
 }
 
+// A Home Assistant response can arrive several steps after Welcome. Only redraw
+// newly suggested fields so that open searches and unrelated edits stay intact.
+function showAutomaticSuggestions() {
+  const {results, edited} = automaticSearch;
+  automaticSearch = null;
+  const focused = document.activeElement?.closest("form");
+  for (const field of state.fields) {
+    if (focused && focused.contains(byId("field-" + field.key))) edited.add(field.key);
+  }
+  const keepLocation = coordinateKeys.some(key => edited.has(key));
+  const before = new Set(drafts.keys());
+  stageSuggestions(results.filter(({key}) =>
+    !edited.has(key) && !(keepLocation && coordinateKeys.includes(key))));
+  if (state.step === "start") {
+    render();
+    if (!byId("suggestion-review-title")) notice(ui("noSetupSuggestions"));
+    return;
+  }
+  if (before.size === drafts.size) return;
+  const added = key => drafts.has(key) && !before.has(key);
+  if (state.step === "finish" || (state.step === "location" && coordinateKeys.some(added))) {
+    render();
+    return;
+  }
+  if (state.step === "devices" && added(deviceMappingKey)) {
+    const section = document.querySelector(".device-discovery");
+    section.querySelector(".device-results")?.remove();
+    appendDeviceResults(section);
+  }
+  for (const field of state.fields) {
+    if (added(field.key)) byId("field-" + field.key).closest("form").replaceWith(fieldForm(field));
+  }
+  navigation();
+  refreshActions();
+}
+
 async function loadSuggestions(background = false) {
   if (busy) return;
   const start = state;
+  const search = background ? {edited: new Set(drafts.keys())} : null;
+  automaticSearch = search;
   if (!background) lock(true);
   byId("automatic-preselection").disabled = true;
   progressNotice(ui("lookingForSuggestions"));
   try {
     const result = await json("./suggestions");
-    if (background && (state !== start || busy)) {
-      checkedSuggestions = false;
+    if (background && automaticSearch !== search) return;
+    if (!result.available) throw new Error("Setup suggestions unavailable");
+    if (background) {
+      search.results = result.suggestions;
+      if (!busy) showAutomaticSuggestions();
       return;
     }
-    if (!result.available) throw new Error("Setup suggestions unavailable");
     stageSuggestions(result.suggestions);
     render();
     if (!byId("suggestion-review-title")) notice(ui("noSetupSuggestions"));
   } catch {
+    if (automaticSearch === search) automaticSearch = null;
     if (state === start) notice(ui("setupSuggestionsUnavailable"), null, true);
   } finally {
-    if (state === start) byId("automatic-preselection").disabled = false;
+    if (!automaticSearch) byId("automatic-preselection")?.removeAttribute("disabled");
     if (!background) {
       lock(false);
       (byId("suggestion-review-title") || byId("automatic-preselection"))?.focus();
@@ -628,20 +682,20 @@ function renderDeviceDiscovery() {
   });
   network.append(manual);
   section.append(heading, search, network);
-  const mapping = drafts.get(deviceMappingKey);
-  if (mapping) {
-    const pending = el("p", ui("deviceDiscoveryPendingDraft") + " ", "hint");
-    pending.append(stepLink("homeassistant", ui("deviceDiscoveryReviewMapping")));
-    section.append(pending);
-  }
   appendDeviceResults(section);
   return section;
 }
 
 function appendDeviceResults(section) {
+  const mapping = drafts.get(deviceMappingKey);
+  if (mapping && !section.querySelector(".pending-mapping")) {
+    const pending = el("p", ui("deviceDiscoveryPendingDraft") + " ", "hint pending-mapping");
+    pending.append(stepLink("homeassistant", ui("deviceDiscoveryReviewMapping")));
+    section.append(pending);
+  }
   if (!discovery.devices?.length) return;
   section.append(deviceResults(discovery, {
-    ui, mapping: drafts.get(deviceMappingKey), targets: state.measurementTargets || [],
+    ui, mapping, targets: state.measurementTargets || [],
     groups: state.fields.filter(field => !field.readonly).map(field => [field.key, fieldLabel(field.key)]),
     assign: assignSensor, add: (key, device) => editors.get(key).addRow(device)
   }));
@@ -652,6 +706,7 @@ function renderStart(screen) {
   if (state.homeAssistantAvailable !== false) {
     const automatic = button(ui("automaticPreselection"), () => loadSuggestions());
     automatic.id = "automatic-preselection";
+    automatic.disabled = Boolean(automaticSearch);
     shortcuts.append(automatic);
   }
   if (state.steps.some(step => step.id === "devices")) {
@@ -740,6 +795,7 @@ function refreshActions() {
 function resetDrafts() {
   if (busy || (drafts.size && !window.confirm(ui("confirmResetDrafts")))) return;
   drafts.clear();
+  automaticSearch = null;
   checkedSuggestions = true;
   render();
   if (state.step === "start") byId("content").focus();
@@ -750,8 +806,10 @@ function locationSource() {
   const fromHome = state.canImportHomeLocation;
   if (!fromHome && (!window.isSecureContext || !navigator.geolocation)) return null;
   const source = button(ui(fromHome ? "importLocation" : "useDeviceLocation"), () => {
-    if (coordinateKeys.some(key => drafts.has(key)) && !window.confirm(ui("replaceCoordinateDrafts"))) return;
+    const question = ui(fromHome ? "replaceCoordinateDrafts" : "replaceWithDeviceLocation");
+    if (coordinateKeys.some(key => drafts.has(key)) && !window.confirm(question)) return;
     if (fromHome) {
+      for (const key of coordinateKeys) automaticSearch?.edited.add(key);
       submit({action: "import_home_location", step: "location"});
       return;
     }

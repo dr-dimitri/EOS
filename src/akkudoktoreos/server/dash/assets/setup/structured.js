@@ -179,7 +179,8 @@ export function structuredEditor(field, draftRows, catalog, onChange, {entities 
             suggestValues(input, id, ["24 hours", "12 hours", "8 hours", "6 hours", "4 hours", "2 hours", "1 hour"]);
           }
           if (windows) {
-            input.required = true;
+            // Existing windows may omit a price. Request one for new windows only.
+            input.required = label !== "value" || row.newWindow === true;
             if (label === "value") input.min = "0";
           }
           if (["capacity", "consumption", "duration"].includes(label)) {
@@ -209,7 +210,7 @@ export function structuredEditor(field, draftRows, catalog, onChange, {entities 
       if (mapped) data = "";
       if (plane) data = {surface_tilt: 30, surface_azimuth: 180};
       if (windows && !rows.length) data = {start_time: "00:00:00", duration: "24 hours"};
-      rows.push({key: "", data});
+      rows.push({key: "", data, newWindow: windows});
     }
     draw();
     emit();

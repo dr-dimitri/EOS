@@ -51,6 +51,7 @@
     "locationImported": "Latitude and longitude updated from Home Assistant.",
     "locationError": "Could not import the location. Check your home location in Home Assistant or enter coordinates here.",
     "replaceCoordinateDrafts": "Replace your unapplied coordinates with the Home Assistant location?",
+    "replaceWithDeviceLocation": "Replace your unapplied coordinates with this device’s location?",
     "dashboard": "Dashboard",
     "navigation": "Setup steps",
     "stepCount": "Step {current} of {total}",
