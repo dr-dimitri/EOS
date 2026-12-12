@@ -155,11 +155,18 @@ export function structuredEditor(field, draftRows, catalog, onChange, {entities 
         group.append(selected, picker, removeEmptyRow);
         drawEntity();
       } else {
+        let sizeInput;
         for (const [label, path, type] of columns) {
+          const isSize = label === "capacity" || label === "power";
           const value = path.split(".").reduce((object, key) => object?.[key], row.data);
           const input = control(inputs, words[label], type, value, raw => {
             const updated = raw === "" ? null : type === "number" ? Number(raw) : raw;
             row.data = updateProperty(row.data, path, updated);
+            // The effective size describes the saved profile and overrides only.
+            if (label === "profile" || isSize) {
+              row.sizeChanged = true;
+              if (sizeInput) sizeInput.placeholder = "";
+            }
             emit();
           });
           const id = field.key + "-" + index + "-" + label;
@@ -188,9 +195,10 @@ export function structuredEditor(field, draftRows, catalog, onChange, {entities 
             input.min = "1";
             if (label === "duration") input.max = "24";
           }
-          if (label === "capacity" || label === "power") {
+          if (isSize) {
+            sizeInput = input;
             const size = row.data["effective_" + path.split(".")[1]];
-            if (size != null && value == null) input.placeholder = String(size);
+            if (size != null && value == null && !row.sizeChanged) input.placeholder = String(size);
           }
         }
         group.append(button(words.remove, removeRow, "setup-remove"));

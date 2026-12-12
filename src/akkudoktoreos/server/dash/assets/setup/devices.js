@@ -16,9 +16,12 @@ const prefixes = {
 
 function identity(key) { return key.replaceAll("-", "_"); }
 
+function foldDeviceName(name) {
+  return name.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "").replace(/ß/g, "ss");
+}
+
 export function newDeviceRow(group, candidate, existing, defaults) {
-  const name = candidate?.name.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
-    .replace(/ß/g, "ss").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const name = foldDeviceName(candidate?.name || "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
   const base = name || prefixes[group];
   const occupied = new Set(existing.map(id => identity(id).toLowerCase()));
   let index = 1;
@@ -124,8 +127,9 @@ function deviceAction(device, targets, {ui, groups, add, assign}) {
     apply.hidden = !select.value;
     apply.textContent = ui(select.value.startsWith("target:") ? "suggestSensors" : "addDevice");
   };
-  const normalize = name => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const matches = [...targetIds].filter(id => normalize(device.name) === normalize(id));
+  const normalize = name => foldDeviceName(name).replace(/[^\p{L}\p{N}]/gu, "");
+  const name = normalize(device.name);
+  const matches = [...targetIds].filter(id => name && name === normalize(id));
   if (matches.length === 1 && actions.has("target:" + matches[0])) {
     select.value = "target:" + matches[0];
   } else if (device.profiles.length === 1) {

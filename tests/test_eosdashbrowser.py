@@ -647,8 +647,21 @@ class TestEOSdashInBrowser:
         base = str(servers["eosdash_server"])
         state = requests.get(f"{base}/eosdash/setup/state?step=devices", timeout=10).json()
         state["homeAssistantAvailable"] = True
+
+        def apply_battery(route: Route) -> None:
+            data = route.request.post_data_json
+            assert isinstance(data, dict) and data["key"] == "devices.batteries"
+            saved = data["value"]
+            saved["keller_sud"]["effective_nominal_capacity_wh"] = 7000
+            next(field for field in state["fields"] if field["key"] == data["key"])["value"] = saved
+            state["measurementTargets"] = [
+                {"deviceId": "keller_sud", "key": "keller_sud-soc-factor", "kind": "soc"}
+            ]
+            route.fulfill(json=state)
+
         with chromium.new_page(locale="de-DE", viewport={"width": 390, "height": 844}) as page:
             page.route("**/setup/state?*", lambda route: route.fulfill(json=state))
+            page.route("**/setup/action", apply_battery)
             page.route(
                 "**/setup/devices",
                 lambda route: route.fulfill(
@@ -664,8 +677,14 @@ class TestEOSdashInBrowser:
             battery = page.locator('[id="field-devices.batteries"]')
             expect(battery.get_by_label("Geräte-ID")).to_have_value("keller_sud")
             expect(battery.get_by_label("Geräteprofil")).to_have_value("keller-lfp")
+            assert set(requests_seen) == {"GET"}
+            battery.locator("..").get_by_role("button", name="Änderung übernehmen").click()
+            capacity = battery.get_by_label("Batteriekapazität")
+            expect(capacity).to_have_attribute("placeholder", "7000")
             battery.get_by_label("Geräteprofil").fill("mein-eigenes-profil")
-            battery.get_by_label("Batteriekapazität").fill("7500")
+            assert not capacity.evaluate("input => input.placeholder")
+            expect(page.locator(".device-info select").first).to_have_value("target:keller_sud")
+            capacity.fill("7500")
             search.fill("not-found")
             inverter = page.locator('[id="field-devices.inverters"]')
             inverter.get_by_role("button", name="Eintrag hinzufügen").click()
@@ -680,7 +699,7 @@ class TestEOSdashInBrowser:
             expect(inverter.get_by_label("Connected battery ID")).to_have_value("eigene_id")
             expect(battery.get_by_label("Device profile")).to_have_value("mein-eigenes-profil")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert set(requests_seen) == {"GET"}
+            assert requests_seen.count("POST") == 1
 
     def test_guided_device_discovery_assigns_an_explicit_sensor_in_a_draft(
         self, chromium: Browser, servers: dict[str, Any]
