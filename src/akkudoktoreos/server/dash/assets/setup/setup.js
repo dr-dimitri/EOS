@@ -452,6 +452,9 @@ async function submit(...updates) {
     // failed update, leave that field and subsequent changes available to retry.
     for (body of updates) {
       state = await json("./action", body);
+      if (automaticSearch && body.key?.endsWith("_emr_entity_ids")) {
+        for (const id of body.value ?? []) automaticSearch.meters.add(id);
+      }
       if (body.key) drafts.delete(body.key);
       if (importing || body.action === "apply_coordinates") {
         for (const key of coordinateKeys) drafts.delete(key);
@@ -487,7 +490,13 @@ async function submit(...updates) {
   }
 }
 
-function stageSuggestions(suggestions) {
+function stageSuggestions(suggestions, usedMeters = new Set()) {
+  // The server cannot see manual assignments made while the search was running.
+  for (const [key, draft] of drafts) {
+    if (key.endsWith("_emr_entity_ids")) {
+      for (const id of draft.value) usedMeters.add(id);
+    }
+  }
   const hasCoordinateDraft = coordinateKeys.some(key => drafts.has(key));
   for (const {key, step, value, expectedValue} of suggestions) {
     if (drafts.has(key) || (hasCoordinateDraft && coordinateKeys.includes(key))) continue;
@@ -495,9 +504,14 @@ function stageSuggestions(suggestions) {
     if (typeof value === "number") {
       fieldValue = String(value);
       source = "suggestedLocationSource";
-    } else if (Array.isArray(value)) {
+    } else if (key === "adapter.provider") {
       fieldValue = value;
-      source = key === "adapter.provider" ? "suggestedAdapterSource" : "suggestedEnergySource";
+      source = "suggestedAdapterSource";
+    } else if (Array.isArray(value)) {
+      fieldValue = value.filter(id => !usedMeters.has(id));
+      if (!fieldValue.length) continue;
+      for (const id of fieldValue) usedMeters.add(id);
+      source = "suggestedEnergySource";
     } else {
       const mapping = mergeMappings(null, {step, value, expectedValue}, "suggestedDeviceSource");
       if (mapping) drafts.set(key, mapping);
@@ -512,7 +526,7 @@ function stageSuggestions(suggestions) {
 // A Home Assistant response can arrive several steps after Welcome. Only redraw
 // newly suggested fields so that open searches and unrelated edits stay intact.
 function showAutomaticSuggestions() {
-  const {results, edited} = automaticSearch;
+  const {results, edited, meters} = automaticSearch;
   automaticSearch = null;
   const focused = document.activeElement?.closest("form");
   for (const field of state.fields) {
@@ -521,7 +535,7 @@ function showAutomaticSuggestions() {
   const keepLocation = coordinateKeys.some(key => edited.has(key));
   const before = new Set(drafts.keys());
   stageSuggestions(results.filter(({key}) =>
-    !edited.has(key) && !(keepLocation && coordinateKeys.includes(key))));
+    !edited.has(key) && !(keepLocation && coordinateKeys.includes(key))), meters);
   if (state.step === "start") {
     render();
     if (!byId("suggestion-review-title")) notice(ui("noSetupSuggestions"));
@@ -548,7 +562,7 @@ function showAutomaticSuggestions() {
 async function loadSuggestions(background = false) {
   if (busy) return;
   const start = state;
-  const search = background ? {edited: new Set(drafts.keys())} : null;
+  const search = background ? {edited: new Set(drafts.keys()), meters: new Set()} : null;
   automaticSearch = search;
   if (!background) lock(true);
   byId("automatic-preselection").disabled = true;

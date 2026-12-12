@@ -674,6 +674,10 @@ class TestGuidedSetupSuggestions:
                 "measurement_keys": ["shed-battery-soc"],
                 "measurement_key_soc_factor": "shed-battery-soc",
             },
+            "keller_sud": {
+                "measurement_keys": ["keller_sud-soc"],
+                "measurement_key_soc_factor": "keller_sud-soc",
+            },
             "other-battery": {
                 "measurement_keys": ["other-battery-soc"],
                 "measurement_key_soc_factor": "other-battery-soc",
@@ -700,6 +704,10 @@ class TestGuidedSetupSuggestions:
                     "entities": [{"id": "sensor.shed_soc", "name": "Shed SoC", "kind": "soc"}],
                 },
                 {
+                    "name": "Keller Süd",
+                    "entities": [{"id": "sensor.south", "name": "South SoC", "kind": "soc"}],
+                },
+                {
                     "name": "Other Battery",
                     "entities": [
                         {"id": "sensor.factor1", "name": "Factor 1", "kind": "soc"},
@@ -719,11 +727,15 @@ class TestGuidedSetupSuggestions:
                     **saved,
                     "home-battery-temp": "sensor.temp",
                     "shed-battery-soc": "sensor.shed_soc",
+                    "keller_sud-soc": "sensor.south",
                 },
             }
         ]
         assert saved == {"home_battery_soc": "sensor.manual_soc"}
         assert api.call_count == 1 and api.call_args.args[0] == "GET"
+        home["devices"].append({"name": "Keller Sud", "entities": []})
+        mapping = setup_suggestions("remote-eos", 8503)["suggestions"][0]["value"]
+        assert isinstance(mapping, dict) and "keller_sud-soc" not in mapping
 
     @pytest.mark.parametrize("concurrent_change", [False, True])
     def test_apply_suggestion_checks_saved_mapping(

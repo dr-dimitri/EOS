@@ -614,7 +614,9 @@ class TestEOSdashInBrowser:
                         {
                             "step": "homeassistant",
                             "key": key,
-                            "value": [f"sensor.auto_{i}"],
+                            "value": ["sensor.auto_0"]
+                            if i == 0
+                            else ["sensor.manual", "sensor.auto_1"],
                             "expectedValue": [],
                         }
                         for i, key in enumerate(keys)

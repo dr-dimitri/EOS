@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from typing import Any, Literal, TypeGuard
 
@@ -289,8 +290,9 @@ def is_source_entity_id(entity_id: str) -> bool:
 
 
 def normalize_setup_device_name(name: str) -> str:
-    """Normalize a device name for case-insensitive comparison without punctuation or spaces."""
-    return "".join(character for character in name.casefold() if character.isalnum())
+    """Match names to generated IDs even when accents or punctuation have been removed."""
+    folded = unicodedata.normalize("NFKD", name).casefold()
+    return "".join(character for character in folded if character.isalnum())
 
 
 def _objects(value: object) -> list[dict[str, Any]]:
