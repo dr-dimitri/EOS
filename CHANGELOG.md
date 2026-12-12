@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc13
+
+### Changed
+
+- The Home Assistant device search lists only devices with enabled, visible sensors.
+- Assign an individual discovered sensor to a compatible measurement on an existing EOS device
+  and review the draft in guided setup.
+
 ## 0.4.0rc12
 
 ### Added

@@ -8,8 +8,10 @@ const measurementLabels = new Map([
   ["soc", "deviceReadingSoc"], ["temperature", "deviceReadingTemperature"],
   ["energy", "deviceReadingEnergy"], ["energy_wh", "deviceReadingEnergy"],
   ["positive_integer_wh", "deviceReadingEnergy"], ["power", "deviceReadingPower"],
-  ["positive_power", "deviceReadingPower"]
+  ["positive_power", "deviceReadingPower"], ["counter", "deviceReadingCounter"],
+  ["epoch", "deviceReadingTimestamp"]
 ]);
+const assignableMeasurementKinds = new Set(["soc", "temperature", "power", "counter", "epoch"]);
 const drafts = new Map();
 const catalogs = new Map();
 let languages;
@@ -220,7 +222,8 @@ function fieldForm(field) {
   let control;
   let structured;
   if (!field.readonly && field.kind === "json" && !freeList) {
-    structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || [], ui("suggestedDeviceSource"));
+    structured = structuredEditor(field, draft?.value, catalog, edit, state.entities || [],
+      ui(draft?.mappingSource || "suggestedDeviceSource"));
     control = structured?.control;
   }
   if (entityList) {
@@ -449,6 +452,7 @@ async function findDevices(search) {
     } else {
       deviceDiscovery = result;
     }
+    state.measurementTargets = result.measurementTargets;
     render();
     if (!result.devices.length && search?.host) notice(ui("deviceDiscoveryNoHostMatch"));
     else if (!result.devices.length) notice(ui("deviceDiscoveryEmpty"));
@@ -461,22 +465,70 @@ async function findDevices(search) {
   }
 }
 
-async function suggestDevice(deviceId, targetId) {
+async function assignSensor(deviceId, entityId, target) {
   if (busy || drafts.has(deviceMappingKey)) return;
   lock(true);
-  progressNotice(ui("lookingForSuggestions"));
+  progressNotice(ui("deviceDiscoveryAssigning"));
   try {
-    const result = await json("./action", {action: "suggest_device", step: "devices", deviceId, targetId});
-    if (!result.available) throw new Error("Device suggestions unavailable");
+    const result = await json("./action", {
+      action: "assign_sensor", step: "devices", deviceId, entityId,
+      targetId: target.deviceId, measurementKey: target.key
+    });
+    if (!result.available) throw new Error("Sensor assignment unavailable");
     stageSuggestions(result.suggestions);
+    const draft = drafts.get(deviceMappingKey);
+    if (draft) draft.mappingSource = "deviceDiscoveryAssignedSource";
     render();
-    notice(ui(drafts.has(deviceMappingKey) ? "deviceDiscoveryDraftReady" : "deviceDiscoveryNoMapping"));
-  } catch {
-    notice(ui("setupSuggestionsUnavailable"), null, true);
+    notice(ui(draft ? "deviceDiscoveryDraftReady" : "deviceDiscoveryAssignmentUnavailable"));
+  } catch (error) {
+    const message = error?.message === "sensor_assignment_unavailable"
+      ? "deviceDiscoveryAssignmentUnavailable" : "deviceDiscoveryAssignmentError";
+    notice(ui(message), null, true);
   } finally {
     lock(false);
     byId("device-discovery-heading")?.focus();
   }
+}
+
+function renderSensorAssignment(deviceId, entityId, entityName, targets) {
+  const controls = el("div", undefined, "device-discovery-controls");
+  const select = el("select");
+  select.setAttribute("aria-label", ui("deviceDiscoveryMeasurementTarget").replace("{sensor}", () => entityName));
+  select.append(option("", ui("deviceDiscoveryChooseMeasurement")), ...targets.map(({deviceId, key}, index) =>
+    option(String(index), `${deviceId} · ${key}`)));
+  const assign = button(ui("deviceDiscoveryAssign"), () => {
+    const target = targets[select.selectedIndex - 1];
+    if (target) assignSensor(deviceId, entityId, target);
+  });
+  assign.disabled = true;
+  select.onchange = () => { assign.disabled = select.selectedIndex < 1; };
+  controls.append(select, assign);
+  return controls;
+}
+
+function renderDiscoveredEntities(device, targets, hasMappingDraft) {
+  const details = el("details");
+  const entities = el("ul", undefined, "device-discovery-entities");
+  const canAssign = device.source === "homeassistant" && !hasMappingDraft;
+  let hasMatchingTarget = false;
+  for (const {name, id, kind} of device.entities) {
+    const label = ui(measurementLabels.get(kind) || "deviceReadingOther");
+    const entityName = name === id ? id : `${name} (${id})`;
+    const entity = el("li");
+    entity.append(el("span", `${entityName} · ${label}`));
+    const targetKind = kind === "positive_power" ? "power" : kind;
+    if (canAssign && id.startsWith("sensor.") && assignableMeasurementKinds.has(targetKind)) {
+      const matches = targets.filter(target => target.kind === targetKind);
+      if (matches.length) {
+        hasMatchingTarget = true;
+        entity.append(renderSensorAssignment(device.id, id, entityName, matches));
+      }
+    }
+    entities.append(entity);
+  }
+  details.append(el("summary", ui("deviceDiscoveryEntities")), entities);
+  if (canAssign && !hasMatchingTarget) details.append(el("p", ui("deviceDiscoveryNoMeasurementTargets"), "hint"));
+  return details;
 }
 
 function renderDeviceDiscovery(screen) {
@@ -511,8 +563,10 @@ function renderDeviceDiscovery(screen) {
   screen.append(section);
   if (!deviceDiscovery?.devices.length) return;
 
-  const {devices, targets} = deviceDiscovery;
-  if (drafts.has(deviceMappingKey)) {
+  const {devices} = deviceDiscovery;
+  const {measurementTargets = []} = state;
+  const hasMappingDraft = drafts.has(deviceMappingKey);
+  if (hasMappingDraft) {
     const pending = el("p", ui("deviceDiscoveryPendingDraft") + " ", "hint");
     pending.append(stepLink("homeassistant", ui("deviceDiscoveryReviewMapping")));
     section.append(pending);
@@ -530,29 +584,9 @@ function renderDeviceDiscovery(screen) {
       item.append(el("p", ui("deviceDiscoveryProfiles").replace("{profiles}", names)));
     }
     if (device.entities.length) {
-      const details = el("details");
-      const entities = el("ul");
-      for (const {name, id, kind} of device.entities) {
-        const label = ui(measurementLabels.get(kind) || "deviceReadingOther");
-        const entity = name === id ? id : `${name} (${id})`;
-        entities.append(el("li", `${entity} · ${label}`));
-      }
-      details.append(el("summary", ui("deviceDiscoveryEntities")), entities);
-      item.append(details);
+      item.append(renderDiscoveredEntities(device, measurementTargets, hasMappingDraft));
     } else {
       item.append(el("p", ui(device.source === "network" ? "deviceDiscoveryIdentityOnly" : "deviceDiscoveryNoReadings"), "hint"));
-    }
-    if (device.source === "homeassistant" && targets.length &&
-        device.entities.some(entity => ["soc", "temperature"].includes(entity.kind)) && !drafts.has(deviceMappingKey)) {
-      const controls = el("div", undefined, "device-discovery-controls");
-      const target = el("select");
-      target.setAttribute("aria-label", ui("deviceDiscoveryTarget"));
-      target.append(option("", ui("deviceDiscoveryTarget")), ...targets.map(id => option(id, id)));
-      const propose = button(ui("deviceDiscoveryPropose"), () => suggestDevice(device.id, target.value));
-      propose.disabled = true;
-      target.onchange = () => { propose.disabled = !target.value; };
-      controls.append(target, propose);
-      item.append(controls);
     }
     results.append(item);
   }

@@ -34,6 +34,7 @@ from akkudoktoreos.server.rest.setupdiscovery import SetupDeviceCandidate
 _HOME_ASSISTANT_INFO = TypeAdapter(HomeAssistantSetupInfo)
 _HOME_ASSISTANT_SUGGESTIONS = TypeAdapter(HomeAssistantSetupSuggestions)
 _DEVICE_CANDIDATES = TypeAdapter(list[SetupDeviceCandidate])
+_DEVICE_MAPPING = TypeAdapter(dict[str, str] | None)
 _DEVICE_MAPPING_FIELD = "device_measurement_entity_ids"
 _METER_FIELDS = {
     "grid_import": "grid_import_emr_entity_ids",
@@ -112,11 +113,20 @@ class SetupSuggestions(TypedDict):
     suggestions: list[SetupSuggestion]
 
 
+class SetupMeasurementTarget(TypedDict):
+    """A free measurement on a configured EOS device."""
+
+    deviceId: str
+    key: str
+    kind: str
+
+
 class SetupDeviceInventory(TypedDict):
     """Discovered devices and available EOS measurement targets."""
 
     devices: list[SetupDeviceCandidate]
     targets: list[str]
+    measurementTargets: list[SetupMeasurementTarget]
 
 
 def _request(
@@ -274,31 +284,38 @@ def _suggest_device_measurements(
     return mappings
 
 
-def _device_mapping_suggestion(
-    config: dict[str, Any], home_devices: list[SetupDevice]
-) -> SetupSuggestion | None:
-    """Propose additional readings for a valid current mapping field."""
-    missing = object()
-    saved = get_nested_value(config, ["adapter", "homeassistant", _DEVICE_MAPPING_FIELD], missing)
-    devices = config.get("devices")
-    if not isinstance(devices, dict) or (
-        saved is not None
-        and (
-            not isinstance(saved, dict)
-            or not all(isinstance(value, str) for value in saved.values())
-        )
-    ):
-        return None
-    original = saved or {}
-    mappings = _suggest_device_measurements(devices, home_devices, original)
-    if mappings == original:
-        return None
+def _saved_device_mapping(config: dict[str, Any]) -> dict[str, str] | None:
+    """Read the configured mapping, keeping a null value for conflict checks."""
+    saved = get_nested_value(config, ["adapter", "homeassistant", _DEVICE_MAPPING_FIELD], ...)
+    return _DEVICE_MAPPING.validate_python(saved, strict=True)
+
+
+def _device_mapping_draft(
+    saved: dict[str, str] | None, mappings: dict[str, str]
+) -> SetupSuggestion:
+    """Create an editable draft with the exact original setting value."""
     return {
         "step": "homeassistant",
         "key": f"adapter.homeassistant.{_DEVICE_MAPPING_FIELD}",
         "value": mappings,
         "expectedValue": saved,
     }
+
+
+def _device_mapping_suggestion(
+    config: dict[str, Any], home_devices: list[SetupDevice]
+) -> SetupSuggestion | None:
+    """Propose additional readings for a valid current mapping field."""
+    devices = config.get("devices")
+    if not isinstance(devices, dict):
+        return None
+    try:
+        saved = _saved_device_mapping(config)
+    except ValueError:
+        return None
+    original = saved or {}
+    mappings = _suggest_device_measurements(devices, home_devices, original)
+    return _device_mapping_draft(saved, mappings) if mappings != original else None
 
 
 def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[str, Any]:
@@ -454,6 +471,8 @@ def _snapshot(
             state["entities"] = list(entities.values())
     if step.id == "finish":
         state["summary"] = _review(details)
+    if step.id == "devices":
+        state["measurementTargets"] = _configured_measurement_targets(config)
     return state
 
 
@@ -583,6 +602,34 @@ def _device_targets(config: dict[str, Any]) -> list[str]:
     )
 
 
+def _free_measurement_targets(
+    devices: object, saved: dict[str, str] | None
+) -> list[SetupMeasurementTarget]:
+    """List free registered targets with unique device IDs and measurement keys."""
+    if not isinstance(devices, dict):
+        return []
+    measurements = sorted(_device_measurements(devices))
+    device_ids = Counter(device_id for device_id, _ in measurements)
+    keys = Counter(key.replace("-", "_") for _, rows in measurements for key, _ in rows)
+    occupied = {key.replace("-", "_") for key in saved or {}}
+    return [
+        {"deviceId": device_id, "key": key, "kind": kind}
+        for device_id, rows in measurements
+        if device_ids[device_id] == 1
+        for key, kind in sorted(rows)
+        if keys[key.replace("-", "_")] == 1 and key.replace("-", "_") not in occupied
+    ]
+
+
+def _configured_measurement_targets(config: dict[str, Any]) -> list[SetupMeasurementTarget]:
+    """Read the free targets from the same configuration as the current step."""
+    try:
+        saved = _saved_device_mapping(config)
+    except ValueError:
+        return []
+    return _free_measurement_targets(config.get("devices"), saved)
+
+
 def setup_devices(
     eos_host: str, eos_port: str | int, *, host: str | None = None, include_network: bool = False
 ) -> SetupDeviceInventory:
@@ -590,7 +637,62 @@ def setup_devices(
     eos_url = f"http://{eos_host}:{eos_port}"
     devices = _read_setup_devices(eos_url, host=host, include_network=include_network)
     config = _request("GET", f"{eos_url}/v1/config")
-    return {"devices": devices, "targets": _device_targets(config)}
+    return {
+        "devices": devices,
+        "targets": _device_targets(config),
+        "measurementTargets": _configured_measurement_targets(config),
+    }
+
+
+def _assign_selected_sensor(eos_url: str, data: dict[str, Any]) -> SetupSuggestions:
+    """Draft exactly one explicit, compatible sensor assignment."""
+    device_id = data.get("deviceId")
+    entity_id = data.get("entityId")
+    target_id = data.get("targetId")
+    measurement_key = data.get("measurementKey")
+    if (
+        not isinstance(device_id, str)
+        or not device_id.startswith("homeassistant:")
+        or not isinstance(entity_id, str)
+        or not entity_id.startswith("sensor.")
+        or not is_source_entity_id(entity_id)
+        or not isinstance(target_id, str)
+        or not target_id
+        or not isinstance(measurement_key, str)
+        or not measurement_key
+    ):
+        raise SetupError("invalid", 400)
+    config = _request("GET", f"{eos_url}/v1/config")
+    try:
+        saved = _saved_device_mapping(config)
+    except ValueError as exc:
+        raise SetupError("sensor_assignment_unavailable", 409) from exc
+    target = next(
+        (
+            target
+            for target in _free_measurement_targets(config.get("devices"), saved)
+            if target["deviceId"] == target_id and target["key"] == measurement_key
+        ),
+        None,
+    )
+    if target is None:
+        raise SetupError("sensor_assignment_unavailable", 409)
+    source_kind = next(
+        (
+            entity["kind"]
+            for device in _read_setup_devices(eos_url)
+            if device["source"] == "homeassistant" and device["id"] == device_id
+            for entity in device["entities"]
+            if entity["id"] == entity_id
+        ),
+        None,
+    )
+    if source_kind == "positive_power":
+        source_kind = "power"
+    if source_kind != target["kind"]:
+        raise SetupError("sensor_assignment_unavailable", 409)
+    mappings = {**(saved or {}), measurement_key: entity_id}
+    return {"available": True, "suggestions": [_device_mapping_draft(saved, mappings)]}
 
 
 def _suggest_selected_device(eos_url: str, data: dict[str, Any]) -> SetupSuggestions:
@@ -631,6 +733,8 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
         raise SetupError("invalid", 400)
     eos_url = f"http://{eos_host}:{eos_port}"
     url = f"{eos_url}/v1/config"
+    if data.get("action") == "assign_sensor" and step.id == "devices":
+        return dict(_assign_selected_sensor(eos_url, data))
     if data.get("action") == "suggest_device" and step.id == "devices":
         return dict(_suggest_selected_device(eos_url, data))
     if data.get("action") == "import_home_location" and step.id == "location":

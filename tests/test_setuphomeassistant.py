@@ -547,12 +547,12 @@ class TestSetupSuggestions:
 
 
 class TestDiscoverSetupHomeAssistantDevices:
-    """Discover registered HA devices and safe measurement metadata across vendors."""
+    """Discover registered HA devices with enabled, visible sensors across vendors."""
 
-    def test_inventory_keeps_enabled_devices_without_readings(
+    def test_inventory_requires_registered_sensor_but_keeps_offline_sensors(
         self, supervisor: Mock, websocket: Mock
     ) -> None:
-        """Expose identity and useful readings while excluding private or hidden data."""
+        """Keep textual and unavailable sensors and exclude devices without visible sensors."""
         devices = [
             {
                 "id": "meter",
@@ -565,15 +565,32 @@ class TestDiscoverSetupHomeAssistantDevices:
             {"id": "disabled", "name": "Disabled", "disabled_by": "user"},
             {"id": "custom", "name": "", "manufacturer": "", "model": "EV Charger"},
             {"id": "camera", "name": "Camera", "manufacturer": "Other"},
+            {"id": "switch", "name": "Switch"},
         ]
         entries = [
             {"entity_id": "sensor.meter_energy", "device_id": "meter"},
             {"entity_id": "sensor.meter_power", "device_id": "meter"},
-            {"entity_id": "sensor.hidden", "device_id": "meter", "hidden_by": "user"},
-            {"entity_id": "sensor.disabled", "device_id": "meter", "disabled_by": "user"},
-            {"entity_id": "sensor.offline", "device_id": "meter"},
+            {"entity_id": "sensor.hidden", "device_id": "switch", "hidden_by": "user"},
+            {"entity_id": "sensor.disabled", "device_id": "switch", "disabled_by": "user"},
+            {"entity_id": "sensor.disabled_device", "device_id": "disabled"},
+            {
+                "entity_id": "sensor.offline",
+                "device_id": "meter",
+                "name": " Custom power ",
+                "original_name": "Default power",
+            },
+            {"entity_id": "sensor.mode", "device_id": "meter"},
+            {"entity_id": "sensor.invalid_power", "device_id": "meter"},
+            {"entity_id": "sensor.invalid_temperature", "device_id": "meter"},
+            {
+                "entity_id": "binary_sensor.vehicle_connected",
+                "device_id": "custom",
+                "original_name": "Vehicle connected",
+            },
             {"entity_id": "sensor.ambiguous", "device_id": "meter"},
             {"entity_id": "sensor.ambiguous", "device_id": "camera"},
+            {"entity_id": "camera.front_door", "device_id": "camera"},
+            {"entity_id": "switch.socket", "device_id": "switch"},
         ]
         power = {"device_class": "power", "unit_of_measurement": "W"}
         states = [
@@ -587,13 +604,20 @@ class TestDiscoverSetupHomeAssistantDevices:
                 "state": "-25",
                 "attributes": {**power, "friendly_name": "Power", "private": "private-attribute"},
             },
+            {"entity_id": "sensor.mode", "state": "ready", "attributes": {"friendly_name": "Mode"}},
+            {"entity_id": "sensor.invalid_power", "state": "NaN", "attributes": power},
+            {
+                "entity_id": "sensor.invalid_temperature",
+                "state": "error",
+                "attributes": {"device_class": "temperature", "unit_of_measurement": "°C"},
+            },
             *(
                 {
                     "entity_id": f"sensor.{name}",
                     "state": "unavailable" if name == "offline" else "20",
                     "attributes": power,
                 }
-                for name in ("hidden", "disabled", "offline", "ambiguous")
+                for name in ("hidden", "disabled", "offline", "ambiguous", "unregistered")
             ),
         ]
         supervisor.return_value.json.return_value = states
@@ -608,22 +632,19 @@ class TestDiscoverSetupHomeAssistantDevices:
 
         assert inventory == [
             {
-                "id": "homeassistant:camera",
-                "name": "Camera",
-                "manufacturer": "Other",
-                "model": None,
-                "source": "homeassistant",
-                "host": None,
-                "entities": [],
-            },
-            {
                 "id": "homeassistant:custom",
                 "name": "EV Charger",
                 "manufacturer": None,
                 "model": "EV Charger",
                 "source": "homeassistant",
                 "host": None,
-                "entities": [],
+                "entities": [
+                    {
+                        "id": "binary_sensor.vehicle_connected",
+                        "name": "Vehicle connected",
+                        "kind": "boolean",
+                    },
+                ],
             },
             {
                 "id": "homeassistant:meter",
@@ -633,8 +654,16 @@ class TestDiscoverSetupHomeAssistantDevices:
                 "source": "homeassistant",
                 "host": None,
                 "entities": [
+                    {"id": "sensor.invalid_power", "name": "sensor.invalid_power", "kind": "state"},
+                    {
+                        "id": "sensor.invalid_temperature",
+                        "name": "sensor.invalid_temperature",
+                        "kind": "state",
+                    },
                     {"id": "sensor.meter_energy", "name": "sensor.meter_energy", "kind": "energy"},
                     {"id": "sensor.meter_power", "name": "Power", "kind": "power"},
+                    {"id": "sensor.mode", "name": "Mode", "kind": "state"},
+                    {"id": "sensor.offline", "name": "Custom power", "kind": "power"},
                 ],
             },
         ]
@@ -661,7 +690,23 @@ class TestDiscoverSetupHomeAssistantDevices:
         ]
         result = setuphomeassistant.discover_setup_homeassistant_devices()
         assert [device["id"] for device in result] == ["homeassistant:charger"]
-        assert result[0]["entities"] == []
+        assert result[0]["entities"] == [
+            {"id": "sensor.charger", "name": "sensor.charger", "kind": "state"},
+        ]
+
+    def test_unavailable_registry_cannot_supply_devices(
+        self, supervisor: Mock, websocket: Mock
+    ) -> None:
+        """Require verified entity associations even when the device registry succeeded."""
+        websocket.recv.side_effect = [
+            '{"type": "auth_required"}',
+            '{"type": "auth_ok"}',
+            '{"id": 1, "type": "result", "success": true, "result": [{"id": "charger"}]}',
+            '{"id": 2, "type": "result", "success": false}',
+        ]
+
+        assert setuphomeassistant.discover_setup_homeassistant_devices() == []
+        supervisor.assert_not_called()
 
     def test_standalone_eos_has_no_home_assistant_devices(
         self, supervisor: Mock, websocket: Mock, monkeypatch: pytest.MonkeyPatch

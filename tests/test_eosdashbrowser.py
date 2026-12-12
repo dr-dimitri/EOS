@@ -425,17 +425,16 @@ class TestEOSdashInBrowser:
             expect(mapping.locator(".selected-entity")).to_have_count(1)
             assert reset_requests and set(reset_requests) == {"GET"}
 
-    def test_guided_device_discovery_prepares_a_reviewable_mapping(
+    def test_guided_device_discovery_assigns_an_explicit_sensor_in_a_draft(
         self, chromium: Browser, servers: dict[str, Any]
     ) -> None:
-        """Discover HA and network devices and review a suggested mapping before applying it."""
+        """Review an explicitly chosen sensor before applying it and removing its target."""
         from playwright.sync_api import expect
 
         mapping_key = "adapter.homeassistant.device_measurement_entity_ids"
         steps = ["start", "devices", "homeassistant", "finish"]
-        fields = {
-            "homeassistant": [{"key": mapping_key, "kind": "json", "widget": "map", "value": {}}]
-        }
+        original_mapping = {"other-ac-power": "sensor.other_power"}
+        saved_mapping = original_mapping.copy()
         ha_device: dict[str, Any] = {
             "id": "homeassistant:ha-battery",
             "name": "Garage battery",
@@ -443,9 +442,19 @@ class TestEOSdashInBrowser:
             "model": "PLENTICORE plus",
             "source": "homeassistant",
             "host": None,
-            "entities": [{"id": "sensor.garage_charge", "name": "Charge level", "kind": "soc"}],
+            "entities": [
+                {"id": "sensor.garage_charge", "name": "Charge level", "kind": "soc"},
+                {"id": "sensor.garage_reserve", "name": "Reserve charge", "kind": "soc"},
+                {"id": "sensor.garage_power", "name": "PV power", "kind": "positive_power"},
+                {"id": "sensor.garage_room", "name": "Room temperature", "kind": "temperature"},
+            ],
             "profiles": [{"kind": "inverter", "name": "KOSTAL PLENTICORE plus"}],
         }
+        measurement_targets = [
+            {"deviceId": "garage", "key": "garage-soc-factor", "kind": "soc"},
+            {"deviceId": "spare", "key": "spare-soc-factor", "kind": "soc"},
+            {"deviceId": "garage inverter", "key": "garage-ac-power", "kind": "power"},
+        ]
         network_device: dict[str, Any] = {
             "id": "network:192.168.1.55",
             "name": "Solar inverter",
@@ -458,15 +467,25 @@ class TestEOSdashInBrowser:
         }
         actions: list[object] = []
 
+        def free_measurements() -> list[dict[str, str]]:
+            return [target for target in measurement_targets if target["key"] not in saved_mapping]
+
+        def setup_state(step: str) -> dict[str, object]:
+            fields = (
+                [{"key": mapping_key, "kind": "json", "widget": "map", "value": saved_mapping}]
+                if step == "homeassistant"
+                else []
+            )
+            return {
+                "step": step,
+                "steps": [{"id": key, "pending": False} for key in steps],
+                "fields": fields,
+                "measurementTargets": free_measurements() if step == "devices" else [],
+            }
+
         def route_state(route: Route) -> None:
             step = parse_qs(urlsplit(route.request.url).query)["step"][0]
-            route.fulfill(
-                json={
-                    "step": step,
-                    "steps": [{"id": key, "pending": False} for key in steps],
-                    "fields": fields.get(step, []),
-                }
-            )
+            route.fulfill(json=setup_state(step))
 
         def route_devices(route: Route) -> None:
             if route.request.method == "GET":
@@ -476,10 +495,23 @@ class TestEOSdashInBrowser:
                 body = route.request.post_data_json
                 assert body in ({"include_network": True}, {"host": "192.168.1.55"})
                 devices = [network_device] if "host" in body else [ha_device, network_device]
-            route.fulfill(json={"devices": devices, "targets": ["garage"]})
+            route.fulfill(
+                json={
+                    "devices": devices,
+                    "targets": ["garage", "spare"],
+                    "measurementTargets": free_measurements(),
+                }
+            )
 
         def route_action(route: Route) -> None:
-            actions.append(route.request.post_data_json)
+            data = route.request.post_data_json
+            assert isinstance(data, dict)
+            actions.append(data)
+            if data["action"] == "update":
+                saved_mapping.clear()
+                saved_mapping.update(data["value"])
+                route.fulfill(json=setup_state(data["step"]))
+                return
             route.fulfill(
                 json={
                     "available": True,
@@ -487,8 +519,8 @@ class TestEOSdashInBrowser:
                         {
                             "key": mapping_key,
                             "step": "homeassistant",
-                            "value": {"garage-soc-factor": "sensor.garage_charge"},
-                            "expectedValue": {},
+                            "value": {**saved_mapping, data["measurementKey"]: data["entityId"]},
+                            "expectedValue": saved_mapping,
                         }
                     ],
                 }
@@ -506,7 +538,7 @@ class TestEOSdashInBrowser:
             expect(
                 discovery.get_by_text("Passende EOS-Profile: KOSTAL PLENTICORE plus")
             ).to_be_visible()
-            discovery.get_by_text("Entitäten anzeigen").click()
+            discovery.get_by_text("Sensoren anzeigen").click()
             expect(discovery.get_by_text("sensor.garage_charge")).to_contain_text("Ladezustand")
             expect(discovery.get_by_text("Solar inverter")).to_have_count(0)
 
@@ -516,22 +548,85 @@ class TestEOSdashInBrowser:
             expect(discovery.get_by_text("Solar inverter")).to_be_visible()
             discovery.get_by_label("Private IPv4-Adresse").fill("192.168.1.55")
             discovery.get_by_role("button", name="IP prüfen").click()
+            expect(page.locator("#step")).to_have_attribute("aria-busy", "false")
             expect(discovery.get_by_text("192.168.1.55", exact=False)).to_be_visible()
             expect(discovery.get_by_text("Garage battery")).to_be_visible()
-            discovery.get_by_label("Vorhandenes EOS-Gerät auswählen").select_option("garage")
-            discovery.get_by_role("button", name="Messzuordnung vorschlagen").click()
-            discovery.get_by_role("link", name="Messzuordnung prüfen").click()
-            expect(page.locator(f'[id="field-{mapping_key}"]')).to_contain_text(
-                "sensor.garage_charge"
+            discovery.get_by_text("Sensoren anzeigen").click()
+            power = discovery.get_by_label("EOS-Messgröße für PV power (sensor.garage_power)")
+            expect(power.locator("option")).to_have_text(
+                ["EOS-Messgröße auswählen", "garage inverter · garage-ac-power"]
             )
+            expect(discovery.get_by_label(re.compile("Room temperature"))).to_have_count(0)
+            reserve = discovery.locator(".device-discovery-entities > li").filter(
+                has_text="sensor.garage_reserve"
+            )
+            target = reserve.get_by_label(
+                "EOS-Messgröße für Reserve charge (sensor.garage_reserve)"
+            )
+            expect(target.locator("option")).to_have_text(
+                [
+                    "EOS-Messgröße auswählen",
+                    "garage · garage-soc-factor",
+                    "spare · spare-soc-factor",
+                ]
+            )
+            assign = reserve.get_by_role("button", name="Sensor zuweisen")
+            expect(assign).to_be_disabled()
+            target.select_option(label="spare · spare-soc-factor")
+            assign.click()
+            discovery.get_by_role("link", name="Messzuordnung prüfen").click()
+            mapping = page.locator(f'[id="field-{mapping_key}"]')
+            expect(mapping).to_contain_text("sensor.garage_reserve")
+            expect(mapping).to_contain_text("sensor.other_power")
+            expect(mapping).to_contain_text("Im Einrichtungsassistenten ausgewählter Sensor.")
+            expect(mapping.get_by_text("sensor.garage_charge")).to_have_count(0)
             assert actions == [
                 {
-                    "action": "suggest_device",
+                    "action": "assign_sensor",
                     "step": "devices",
                     "deviceId": "homeassistant:ha-battery",
-                    "targetId": "garage",
+                    "entityId": "sensor.garage_reserve",
+                    "targetId": "spare",
+                    "measurementKey": "spare-soc-factor",
                 }
             ]
+            assert saved_mapping == original_mapping
+
+            form = mapping.locator("..")
+            form.get_by_role("button", name="Änderung übernehmen").click()
+            expect(form.get_by_role("status")).to_have_text("Änderung übernommen")
+            expect(mapping).to_contain_text("sensor.garage_reserve")
+            assert actions[1:] == [
+                {
+                    "action": "update",
+                    "step": "homeassistant",
+                    "key": mapping_key,
+                    "value": {**original_mapping, "spare-soc-factor": "sensor.garage_reserve"},
+                    "expectedValue": original_mapping,
+                }
+            ]
+
+            page.locator("#navigation").get_by_role("link", name="Geräte", exact=True).click()
+            discovery.get_by_text("Sensoren anzeigen").click()
+            expect(target.locator("option")).to_have_text(
+                ["EOS-Messgröße auswählen", "garage · garage-soc-factor"]
+            )
+
+            page.locator("#navigation").get_by_role(
+                "link", name="Home Assistant", exact=True
+            ).click()
+            mapping.get_by_role("button", name="sensor.garage_reserve entfernen").click()
+            form.get_by_role("button", name="Änderung übernehmen").click()
+            expect(form.get_by_role("status")).to_have_text("Änderung übernommen")
+            page.locator("#navigation").get_by_role("link", name="Geräte", exact=True).click()
+            discovery.get_by_text("Sensoren anzeigen").click()
+            expect(target.locator("option")).to_have_text(
+                [
+                    "EOS-Messgröße auswählen",
+                    "garage · garage-soc-factor",
+                    "spare · spare-soc-factor",
+                ]
+            )
 
     def test_import_home_coordinates_preserves_other_drafts(
         self, chromium: Browser, servers: dict[str, Any]

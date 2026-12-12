@@ -708,6 +708,165 @@ class TestGuidedSetupDeviceDiscovery:
             ],
         }
 
+    @pytest.fixture
+    def sensor_assignment(
+        self,
+        api: Mock,
+        config: dict[str, Any],
+        battery: DiscoveredSetupDevice,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> dict[str, Any]:
+        """Configure free, already mapped, and ambiguous keys with a mocked inventory."""
+        config["devices"]["batteries"] = {
+            "battery-1": {
+                "measurement_keys": [
+                    "charge-level",
+                    "temperature",
+                    "charge-power",
+                    "discharge-power",
+                    "shared-event",
+                ],
+                "measurement_key_soc_factor": "charge-level",
+                "measurement_key_temperature_degc": "temperature",
+                "measurement_key_charge_power_w": "charge-power",
+                "measurement_key_discharge_power_w": "discharge-power",
+                "measurement_key_full_charge_completed": "shared-event",
+            },
+            "battery-2": {
+                "measurement_keys": ["spare-temp", "shared_event"],
+                "measurement_key_soc_factor": "shared_event",
+                "measurement_key_temperature_degc": "spare-temp",
+            },
+        }
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = {
+            "charge_level": "sensor.manual_charge"
+        }
+        home_device = {
+            **battery,
+            "entities": [
+                *battery["entities"],
+                {
+                    "id": "sensor.room_charge_power",
+                    "name": "Charge power",
+                    "kind": "positive_power",
+                },
+                {"id": "sensor.room_percent", "name": "Charge percentage", "kind": "number"},
+                {"id": "binary_sensor.room_active", "name": "Active", "kind": "boolean"},
+            ],
+            "profiles": [],
+        }
+        other_device = {
+            **home_device,
+            "id": "homeassistant:other-device",
+            "entities": [{"id": "sensor.other_power", "name": "Other power", "kind": "power"}],
+        }
+        discovery = Mock(return_value=Mock(json=lambda: [home_device, other_device]))
+        monkeypatch.setattr(guidedsetup.requests, "get", discovery)
+        return {
+            "action": "assign_sensor",
+            "step": "devices",
+            "deviceId": battery["id"],
+            "entityId": "sensor.room_charge_power",
+            "targetId": "battery-1",
+            "measurementKey": "charge-power",
+        }
+
+    @pytest.mark.usefixtures("sensor_assignment")
+    def test_inventory_lists_free_unambiguous_measurements(
+        self, api: Mock, config: dict[str, Any]
+    ) -> None:
+        """Expose safe registered input keys, including non-battery measurements."""
+        config["devices"]["home_appliances"] = {
+            "washer": {"measurement_keys": ["washer.cycles_completed", "washer.run_started_at"]},
+        }
+        inventory = guidedsetup.setup_devices("eos", 8503)
+        assert [
+            (target["deviceId"], target["key"], target["kind"])
+            for target in inventory["measurementTargets"]
+        ] == [
+            ("battery-1", "charge-power", "power"),
+            ("battery-1", "discharge-power", "power"),
+            ("battery-1", "temperature", "temperature"),
+            ("battery-2", "spare-temp", "temperature"),
+            ("washer", "washer.cycles_completed", "counter"),
+            ("washer", "washer.run_started_at", "epoch"),
+        ]
+        api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+        assert (
+            setup_state("eos", 8503, "devices")["measurementTargets"]
+            == inventory["measurementTargets"]
+        )
+        config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = None
+        assert {"deviceId": "battery-1", "key": "charge-level", "kind": "soc"} in setup_state(
+            "eos", 8503, "devices"
+        )["measurementTargets"]
+
+    def test_assign_sensor_prepares_only_the_selected_draft(
+        self, api: Mock, config: dict[str, Any], sensor_assignment: dict[str, Any]
+    ) -> None:
+        """Map one explicitly chosen power input while preserving previously saved values."""
+        original = deepcopy(config)
+        result = setup_action("eos", 8503, sensor_assignment)
+
+        assert result == {
+            "available": True,
+            "suggestions": [
+                {
+                    "step": "homeassistant",
+                    "key": "adapter.homeassistant.device_measurement_entity_ids",
+                    "value": {
+                        "charge_level": "sensor.manual_charge",
+                        "charge-power": "sensor.room_charge_power",
+                    },
+                    "expectedValue": {"charge_level": "sensor.manual_charge"},
+                },
+            ],
+        }
+        assert config == original
+        api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+
+    @pytest.mark.parametrize(
+        ("overrides", "code", "status"),
+        [
+            ({"deviceId": "network:192.168.1.10"}, "invalid", 400),
+            ({"measurementKey": None}, "invalid", 400),
+            (
+                {"entityId": "sensor.other_power"},
+                "sensor_assignment_unavailable",
+                409,
+            ),
+            ({"targetId": "battery-2"}, "sensor_assignment_unavailable", 409),
+            ({"measurementKey": "temperature"}, "sensor_assignment_unavailable", 409),
+            ({"entityId": "sensor.room_percent"}, "sensor_assignment_unavailable", 409),
+            ({"entityId": "binary_sensor.room_active"}, "invalid", 400),
+            (
+                {"entityId": "sensor.room_charge", "measurementKey": "charge-level"},
+                "sensor_assignment_unavailable",
+                409,
+            ),
+        ],
+    )
+    def test_assign_sensor_rejects_invalid_or_unavailable_choices(
+        self,
+        api: Mock,
+        config: dict[str, Any],
+        sensor_assignment: dict[str, Any],
+        overrides: dict[str, Any],
+        code: str,
+        status: int,
+    ) -> None:
+        """Reject forged or incompatible selections before they reach a setup draft."""
+        original = deepcopy(config)
+        with pytest.raises(SetupError, match=code) as exc:
+            setup_action("eos", 8503, {**sensor_assignment, **overrides})
+
+        assert exc.value.status_code == status
+        assert config == original
+        if status == 400:
+            api.assert_not_called()
+        else:
+            api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
+
     def test_select_device_prepares_draft_without_a_write(
         self,
         api: Mock,
@@ -980,7 +1139,7 @@ class TestGuidedSetupRoutes:
         )
         assert devices.status_code == 200
         assert devices.headers["Cache-Control"] == "no-store"
-        assert devices.json() == {"devices": [], "targets": []}
+        assert devices.json() == {"devices": [], "targets": [], "measurementTargets": []}
         assert inventory.call_args.args[0].endswith("/v1/adapter/setup/devices")
         assert not inventory.call_args.kwargs.get("params")
         discovery.assert_not_called()
@@ -992,7 +1151,7 @@ class TestGuidedSetupRoutes:
             devices = client.post("/eosdash/setup/devices", json=payload)
             assert devices.status_code == 200
             assert devices.headers["Cache-Control"] == "no-store"
-            assert devices.json() == {"devices": [], "targets": []}
+            assert devices.json() == {"devices": [], "targets": [], "measurementTargets": []}
             assert discovery.call_args.args[0].endswith("/v1/adapter/setup/devices")
             assert discovery.call_args.kwargs["json"] == payload
             assert api.call_args.args[0] == "GET"

@@ -33,14 +33,6 @@ _METER_STATISTICS = {
 }
 _LEGACY_GRID_FLOWS = {"grid_import": "flow_from", "grid_export": "flow_to"}
 _DEVICE_MEASUREMENT_KINDS = {"soc", "temperature"}
-_DISCOVERY_MEASUREMENT_KINDS = _DEVICE_MEASUREMENT_KINDS | {
-    "energy",
-    "energy_wh",
-    "positive_integer_wh",
-    "power",
-    "positive_power",
-}
-_DISCOVERY_DEVICE_CLASSES = ("battery", "energy", "energy_storage", "power")
 
 
 class HomeAssistantUnavailable(Exception):
@@ -306,7 +298,7 @@ def _objects(value: object) -> list[dict[str, Any]]:
     return [entry for entry in value if isinstance(entry, dict)] if isinstance(value, list) else []
 
 
-def _describe_entity(entry: dict[str, Any]) -> SetupEntity | None:
+def _describe_entity(entry: dict[str, Any], fallback_name: str | None = None) -> SetupEntity | None:
     """Extract public entity metadata from one Home Assistant state entry."""
     entity_id = entry.get("entity_id")
     if not isinstance(entity_id, str) or not is_source_entity_id(entity_id):
@@ -316,7 +308,7 @@ def _describe_entity(entry: dict[str, Any]) -> SetupEntity | None:
         attributes = {}
     name = attributes.get("friendly_name")
     if not isinstance(name, str) or not name.strip():
-        name = entity_id
+        name = fallback_name or entity_id
     return {
         "id": entity_id,
         "name": name,
@@ -424,16 +416,41 @@ def _device_suggestions(
     ]
 
 
-def _device_text(value: object) -> str | None:
-    """Return a nonempty string from a device registry field."""
+def _registry_text(value: object) -> str | None:
+    """Return a nonempty string from a registry field."""
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _registered_sensors(registry: object) -> dict[str, SetupEntity]:
+    """Describe visible, enabled sensor entries before reading live state metadata."""
+    entities: dict[str, SetupEntity] = {}
+    for entry in _objects(registry):
+        entity_id = entry.get("entity_id")
+        if (
+            not isinstance(entity_id, str)
+            or not is_source_entity_id(entity_id)
+            or entry.get("disabled_by")
+            or entry.get("hidden_by")
+        ):
+            continue
+        domain = entity_id.partition(".")[0]
+        if domain not in ("sensor", "binary_sensor"):
+            continue
+        entities[entity_id] = {
+            "id": entity_id,
+            "name": _registry_text(entry.get("name"))
+            or _registry_text(entry.get("original_name"))
+            or entity_id,
+            "kind": "boolean" if domain == "binary_sensor" else "state",
+        }
+    return entities
+
+
 def discover_setup_homeassistant_devices() -> list[DiscoveredSetupDevice]:
-    """Read enabled Home Assistant devices and their live energy measurement metadata.
+    """Read enabled Home Assistant devices with visible registered sensors.
 
     Returns:
-        Registered devices sorted by display name, including devices without usable readings.
+        Devices and sensor descriptions sorted by device name, including sensors offline.
     """
     metadata = _core_setup_metadata((_DEVICE_REGISTRY, _ENTITY_REGISTRY))
     by_device: dict[str, DiscoveredSetupDevice] = {}
@@ -441,9 +458,9 @@ def discover_setup_homeassistant_devices() -> list[DiscoveredSetupDevice]:
         device_id = entry.get("id")
         if not isinstance(device_id, str) or not device_id.strip() or entry.get("disabled_by"):
             continue
-        manufacturer = _device_text(entry.get("manufacturer"))
-        model = _device_text(entry.get("model"))
-        name = _device_text(entry.get("name_by_user")) or _device_text(entry.get("name"))
+        manufacturer = _registry_text(entry.get("manufacturer"))
+        model = _registry_text(entry.get("model"))
+        name = _registry_text(entry.get("name_by_user")) or _registry_text(entry.get("name"))
         by_device[device_id] = {
             "id": f"homeassistant:{device_id}",
             "name": name or model or manufacturer or device_id,
@@ -454,31 +471,40 @@ def discover_setup_homeassistant_devices() -> list[DiscoveredSetupDevice]:
             "entities": [],
         }
 
-    if by_device and metadata.get(_ENTITY_REGISTRY):
-        try:
-            states = _core_data("states")
-        except HomeAssistantUnavailable:
-            states = None
-        entities: dict[str, SetupEntity] = {}
-        for entry in _objects(states):
-            if (
-                _numeric_state(entry.get("state")) is None
-                or (entity := _describe_entity(entry)) is None
-            ):
-                continue
-            attributes = entry.get("attributes")
-            if entity["kind"] in _DISCOVERY_MEASUREMENT_KINDS or (
-                isinstance(attributes, dict)
-                and attributes.get("device_class") in _DISCOVERY_DEVICE_CLASSES
-            ):
-                entities[entity["id"]] = entity
-        for entity_id, device_id in _device_assignments(
-            metadata[_ENTITY_REGISTRY], entities
-        ).items():
-            if (registered := by_device.get(device_id)) is not None:
-                registered["entities"].append(entities[entity_id])
+    registry = metadata.get(_ENTITY_REGISTRY)
+    entities = _registered_sensors(registry)
+    assignments = {
+        entity_id: device_id
+        for entity_id, device_id in _device_assignments(registry, entities).items()
+        if device_id in by_device
+    }
+    if not assignments:
+        return []
 
-    return sorted(by_device.values(), key=lambda device: (device["name"].casefold(), device["id"]))
+    try:
+        states = _core_data("states")
+    except HomeAssistantUnavailable:
+        states = None
+    for entry in _objects(states):
+        entity_id = entry.get("entity_id")
+        if isinstance(entity_id, str) and entity_id in assignments:
+            entity = _describe_entity(entry, fallback_name=entities[entity_id]["name"])
+            if entity is not None:
+                state = entry.get("state")
+                if (
+                    entity_id.startswith("sensor.")
+                    and state not in ("unknown", "unavailable")
+                    and _numeric_state(state) is None
+                ):
+                    entity["kind"] = "state"
+                entities[entity_id] = entity
+
+    for entity_id, device_id in assignments.items():
+        by_device[device_id]["entities"].append(entities[entity_id])
+    return sorted(
+        (device for device in by_device.values() if device["entities"]),
+        key=lambda device: (device["name"].casefold(), device["id"]),
+    )
 
 
 def setup_suggestions() -> HomeAssistantSetupSuggestions:

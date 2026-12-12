@@ -30,15 +30,15 @@ In the Home Assistant add-on, choose **Use Home Assistant location** in the **Lo
 to apply the home latitude and longitude together. You can edit either coordinate afterwards.
 
 Choose **Find devices** from **Start** or open the discovery section in **Devices**. **Search Home
-Assistant** lists devices registered in Home Assistant. **Search Home Assistant and the local
-network** also looks for Shelly Gen2 and later. That search requires the EOS process to receive
-local discovery traffic. Enter a private IPv4 address to check for Shelly (including Gen1) or
-Fronius with the Solar API enabled.
+Assistant** lists registered devices with at least one enabled, visible sensor. **Search
+Home Assistant and the local network** also looks for Shelly Gen2 and later. That search
+requires the EOS process to receive local discovery traffic. Enter a private IPv4 address to
+check for Shelly (including Gen1) or Fronius with the Solar API enabled.
 
-Results show the source, available device details, compatible Home Assistant readings, and any EOS
-profile whose model exactly matches the reported device. If a Home Assistant device provides a
-supported reading, select an existing EOS target to prepare a measurement mapping. Review that
-draft in the **Home Assistant** step and apply it when the source and target are correct.
+Results show their source, available device details, and any EOS profile whose model exactly
+matches the reported device. Choose **Show sensors** to see a device's sensors. For a supported
+sensor, select a free, compatible measurement on an existing EOS device and choose **Assign
+sensor**. Review the draft in **Home Assistant** and choose **Apply change**.
 
 In the **Home Assistant** step, open **Find an entity** and choose an entity type, such as
 `sensor` or `input_number`. You can combine that filter with a search by friendly name or
