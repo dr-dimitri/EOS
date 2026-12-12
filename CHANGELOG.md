@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## Unreleased
 
+## 0.4.0rc14
+
+### Changed
+
+- Guided setup prepares Home Assistant suggestions and lists registered devices when available.
+  Review and confirm the suggested settings before EOS applies them.
+- Find devices and sensors in searchable lists, review compatible device profiles and measurement
+  targets, and jump between steps on desktop and mobile.
+
+### Fixed
+
+- Keep pending suggestions and sensor assignments when making further edits. Refresh battery
+  options after device IDs change and leave ambiguous automatic matches for manual selection.
+- Accept zero latitude or longitude when determining the time zone, and accept a single fixed
+  electricity price for the full day.
+
 ## 0.4.0rc13
 
 ### Changed
