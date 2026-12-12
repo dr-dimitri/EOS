@@ -535,6 +535,7 @@ def _snapshot(
     if step.id == "finish":
         state["summary"] = _review(details)
     if step.id == "devices":
+        state["targets"] = _device_targets(config)
         state["measurementTargets"] = _configured_measurement_targets(config)
         if include_metadata:
             state["profiles"] = {

@@ -650,20 +650,32 @@ class TestEOSdashInBrowser:
         state = requests.get(f"{base}/eosdash/setup/state?step=devices", timeout=10).json()
         state["homeAssistantAvailable"] = True
 
-        def apply_battery(route: Route) -> None:
+        def device_action(route: Route) -> None:
             data = route.request.post_data_json
-            assert isinstance(data, dict) and data["key"] == "devices.batteries"
+            assert isinstance(data, dict)
+            if data["action"] == "suggest_device":
+                mapping = {
+                    "step": "homeassistant",
+                    "key": "adapter.homeassistant.device_measurement_entity_ids",
+                    "expectedValue": {},
+                    "value": {data["targetId"] + "-soc-factor": "sensor.garage_soc"},
+                }
+                route.fulfill(json={"available": True, "suggestions": [mapping]})
+                return
+            assert data["key"] == "devices.batteries"
             saved = data["value"]
             saved["keller_sud"]["effective_nominal_capacity_wh"] = 7000
             next(field for field in state["fields"] if field["key"] == data["key"])["value"] = saved
+            state["targets"] = ["keller_sud", "other"]
             state["measurementTargets"] = [
-                {"deviceId": "keller_sud", "key": "keller_sud-soc-factor", "kind": "soc"}
+                {"deviceId": name, "key": name + "-soc-factor", "kind": "soc"}
+                for name in [*state["targets"], "battery1", "battery_1"]
             ]
             route.fulfill(json=state)
 
         with chromium.new_page(locale="de-DE", viewport={"width": 390, "height": 844}) as page:
             page.route("**/setup/state?*", lambda route: route.fulfill(json=state))
-            page.route("**/setup/action", apply_battery)
+            page.route("**/setup/action", device_action)
             page.route(
                 "**/setup/devices",
                 lambda route: route.fulfill(
@@ -702,6 +714,17 @@ class TestEOSdashInBrowser:
             expect(battery.get_by_label("Device profile")).to_have_value("mein-eigenes-profil")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert requests_seen.count("POST") == 1
+            page.get_by_role("searchbox").fill("garage_soc")
+            use = page.get_by_label("Choose how to use this device")
+            expect(use.locator('option[value^="target:"]')).to_have_count(2)
+            page.get_by_text("Show sensors").click()
+            expect(page.get_by_label("EOS measurement for").locator("option")).to_have_count(5)
+            suggest = page.get_by_role("button", name="Suggest sensors")
+            suggest.click()
+            expect(page.locator("#notice")).to_contain_text("added as a draft")
+            use.select_option("target:other")
+            suggest.click()
+            expect(page.locator("#notice")).to_contain_text("No new unique match")
 
     def test_guided_device_discovery_assigns_an_explicit_sensor_in_a_draft(
         self, chromium: Browser, servers: dict[str, Any]

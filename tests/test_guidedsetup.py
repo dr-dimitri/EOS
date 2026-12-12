@@ -893,10 +893,14 @@ class TestGuidedSetupDeviceDiscovery:
             ("washer", "washer.run_started_at", "epoch"),
         ]
         api.assert_called_once_with("GET", "http://eos:8503/v1/config", json=None, timeout=10)
-        assert (
-            setup_state("eos", 8503, "devices")["measurementTargets"]
-            == inventory["measurementTargets"]
-        )
+        state = setup_state("eos", 8503, "devices")
+        assert state["measurementTargets"] == inventory["measurementTargets"]
+        assert state["targets"] == inventory["targets"] == ["battery-1", "battery-2"]
+        config["devices"]["batteries"]["battery1"] = {
+            "measurement_keys": ["extra-soc"],
+            "measurement_key_soc_factor": "extra-soc",
+        }
+        assert setup_state("eos", 8503, "devices")["targets"] == ["battery-2"]
         config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = None
         assert {"deviceId": "battery-1", "key": "charge-level", "kind": "soc"} in setup_state(
             "eos", 8503, "devices"

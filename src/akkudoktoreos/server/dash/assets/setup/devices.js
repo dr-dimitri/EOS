@@ -50,8 +50,10 @@ export function mergeMappings(draft, proposal, source) {
   }
   const rows = draft?.value ?? Object.entries(saved).map(([key, data]) => ({key, data}));
   const usedKeys = new Set(rows.map(row => identity(row.key)));
+  const usedSensors = new Set(rows.map(row => row.data));
   const additions = Object.entries(proposal.value)
-    .filter(([key]) => !Object.hasOwn(saved, key) && !usedKeys.has(identity(key)))
+    .filter(([key, data]) => !Object.hasOwn(saved, key) && !usedKeys.has(identity(key)) &&
+      (source !== "suggestedDeviceSource" || !usedSensors.has(data)))
     .map(([key, data]) => ({key, data, suggested: true, source}));
   if (!additions.length) return null;
   return {step: proposal.step, suggested: true, expectedValue: proposal.expectedValue,
@@ -101,7 +103,7 @@ function sensors(device, targets, context, discovery) {
   return details;
 }
 
-function deviceAction(device, targets, {ui, groups, add, assign}) {
+function deviceAction(device, targets, {ui, groups, add, assign, suggestionTargets}) {
   const controls = el("div", undefined, "device-discovery-controls");
   const select = el("select");
   select.setAttribute("aria-label", ui("deviceAction"));
@@ -112,8 +114,11 @@ function deviceAction(device, targets, {ui, groups, add, assign}) {
     actions.set(key, () => add(key, device));
   }
   const kinds = new Set(device.entities.map(entity => entity.kind));
+  // The server can allow explicit measurement assignment on a device whose
+  // name is ambiguous for automatic sensor matching.
   const targetIds = new Set(targets.filter(target =>
-    ["soc", "temperature"].includes(target.kind) && kinds.has(target.kind)).map(target => target.deviceId));
+    suggestionTargets.includes(target.deviceId) && ["soc", "temperature"].includes(target.kind) &&
+    kinds.has(target.kind)).map(target => target.deviceId));
   if (device.source === "homeassistant") {
     for (const targetId of targetIds) {
       const value = "target:" + targetId;

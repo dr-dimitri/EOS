@@ -613,6 +613,7 @@ async function findDevices(search, background = false) {
     discovery.filter = "";
     discovery.showSensors = false;
     discovery.selectedId = result.devices[0]?.id ?? discovery.selectedId;
+    state.targets = result.targets;
     state.measurementTargets = result.measurementTargets;
     const container = document.querySelector(".device-discovery");
     container.querySelector(".device-results")?.remove();
@@ -709,7 +710,7 @@ function appendDeviceResults(section) {
   }
   if (!discovery.devices?.length) return;
   section.append(deviceResults(discovery, {
-    ui, mapping, targets: state.measurementTargets || [],
+    ui, mapping, targets: state.measurementTargets || [], suggestionTargets: state.targets || [],
     groups: state.fields.filter(field => !field.readonly).map(field => [field.key, fieldLabel(field.key)]),
     assign: assignSensor, add: (key, device) => editors.get(key).addRow(device)
   }));
