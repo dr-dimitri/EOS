@@ -161,6 +161,51 @@ class TestGuidedSetup:
         assert "shared-key" not in kinds
 
     @pytest.mark.parametrize("available", [False, True])
+    def test_start_detects_connected_addon_without_loading_entities(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch, available: bool
+    ) -> None:
+        """Only offer automatic setup for the connected installation."""
+        metadata = Mock(return_value=Mock(json=lambda: {"available": available, "entities": []}))
+        monkeypatch.setattr(guidedsetup.requests, "get", metadata)
+        assert setup_state("remote-eos", 8503)["homeAssistantAvailable"] is available
+        metadata.assert_called_once_with(
+            "http://remote-eos:8503/v1/adapter/homeassistant/setup",
+            params={"include_entities": False},
+            timeout=10,
+        )
+
+    def test_profile_choices_come_from_connected_eos(
+        self, api: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep manual entry available when only one profile catalog is reachable."""
+
+        def profiles(url: str, **kwargs: Any) -> Mock:
+            if url == "http://remote-eos:8503/v1/profile/battery":
+                return Mock(json=lambda: [{"name": "my-lfp"}, None, {"name": 42}])
+            raise requests.Timeout
+
+        monkeypatch.setattr(guidedsetup.requests, "get", profiles)
+        state = setup_state("remote-eos", 8503, "devices")
+        assert state["profiles"] == {"battery": ["my-lfp"], "inverter": []}
+        assert len(state["fields"]) == 4
+
+    def test_lists_for_open_fields(
+        self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Suggest known keys and PV entities without requiring an active HA connection."""
+        config["measurement"]["keys"] = ["meter"]
+        config["adapter"]["homeassistant"]["load_emr_entity_ids"] = ["sensor.house"]
+        fields = setup_state("eos", 8503, "measurements")["fields"]
+        load = next(field for field in fields if field["key"] == "measurement.load_emr_keys")
+        assert load["options"] == ["meter", "sensor.house"]
+        config["pvforecast"]["provider"] = "PVForecastHomeAssistant"
+        config["adapter"]["homeassistant"]["homeassistant_entity_ids"] = ["sensor.pv"]
+        monkeypatch.setattr(guidedsetup.requests, "get", Mock(return_value=Mock(status_code=404)))
+        assert setup_state("eos", 8503, "pv")["entities"] == [
+            {"id": "sensor.pv", "name": "sensor.pv", "kind": "state"}
+        ]
+
+    @pytest.mark.parametrize("available", [False, True])
     def test_location_import_availability(
         self, api: Mock, monkeypatch: pytest.MonkeyPatch, available: bool
     ) -> None:
@@ -213,6 +258,34 @@ class TestGuidedSetup:
         assert values["general.latitude"] == coordinates["latitude"]
         assert values["general.longitude"] == coordinates["longitude"]
         assert values["general.timezone_override"] == "Europe/Berlin"
+
+    def test_confirm_coordinate_pair(
+        self, config_eos: ConfigEOS, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Either apply both reviewed coordinates or keep the current location intact."""
+        from akkudoktoreos.server.eos import app
+
+        client = TestClient(app)
+        request = Mock(wraps=client.request)
+        monkeypatch.setattr(guidedsetup.requests, "request", request)
+        monkeypatch.setattr(guidedsetup.requests, "get", client.get)
+        action: dict[str, Any] = {
+            "step": "location",
+            "action": "apply_coordinates",
+            "value": {"latitude": 51.48, "longitude": 0.0},
+            "expectedValue": {"latitude": 52.52, "longitude": 13.405},
+        }
+        state = setup_action("eos", 8503, action)
+        assert state["timezone"] == "Europe/London"
+        assert [args.args[0] for args in request.call_args_list] == ["GET", "PUT"]
+        assert request.call_args.kwargs["json"] == {"general": action["value"]}
+        with pytest.raises(SetupError, match="suggestion_conflict"):
+            setup_action("eos", 8503, action)
+        assert request.call_args.args[0] == "GET"
+        action["value"]["config_save_mode"] = "MANUAL"
+        with pytest.raises(SetupError, match="invalid"):
+            setup_action("eos", 8503, action)
+        assert request.call_count == 3
 
     def test_older_eos_uses_entity_ids_as_catalog(
         self, api: Mock, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -387,6 +460,7 @@ class TestGuidedSetup:
         config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = {
             "private-soc-factor": "sensor.private"
         }
+        config["adapter"]["homeassistant"]["grid_import_emr_entity_ids"] = ["sensor.private"]
         config["devices"]["batteries"] = {"private-unit": {"device_id": "private-unit"}}
         config["load"]["provider"] = "LoadImport"
         config["load"]["loadimport"].update(
@@ -404,6 +478,10 @@ class TestGuidedSetup:
         assert {"key": "devices.batteries", "count": 1} in summary["devices"]
         assert {
             "key": "adapter.homeassistant.device_measurement_entity_ids",
+            "count": 1,
+        } in summary["homeassistant"]
+        assert {
+            "key": "adapter.homeassistant.grid_import_emr_entity_ids",
             "count": 1,
         } in summary["homeassistant"]
         assert "private" not in json.dumps(summary)
@@ -549,7 +627,8 @@ class TestGuidedSetupSuggestions:
 
         meter = "adapter.homeassistant.grid_export_emr_entity_ids"
         expected: dict[str, tuple[str, float | list[str]]] = {
-            meter: ("homeassistant", ["sensor.export"])
+            meter: ("homeassistant", ["sensor.export"]),
+            "adapter.provider": ("measurements", ["HomeAssistant"]),
         }
         if not custom_location:
             expected.update(
@@ -591,6 +670,7 @@ class TestGuidedSetupSuggestions:
                 "measurement_key_soc_factor": "other-battery-soc",
             },
         }
+        config["adapter"]["provider"] = ["NodeRED"]
         saved = {"home_battery_soc": "sensor.manual_soc"}
         config["adapter"]["homeassistant"]["device_measurement_entity_ids"] = saved
         home: HomeAssistantSetupSuggestions = {
@@ -1110,7 +1190,14 @@ class TestGuidedSetupRoutes:
         assert urljoin(launch_url, str(script["src"])) == f"{asset_base}setup.js"
         assert urljoin(launch_url, str(stylesheet["href"])) == f"{asset_base}setup.css"
         asset_path = asset_base.removeprefix(ingress)
-        for name in ("setup.js", "structured.js", "entities.js", "setup.css"):
+        for name in (
+            "setup.js",
+            "structured.js",
+            "entities.js",
+            "devices.js",
+            "elements.js",
+            "setup.css",
+        ):
             asset = client.get(f"{asset_path}{name}")
             assert asset.status_code == 200
             assert asset.headers["Cache-Control"] == "no-cache"

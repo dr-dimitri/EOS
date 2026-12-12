@@ -11,7 +11,7 @@
     "suggestedLocationSource": "Vorschlag aus dem Standort in Home Assistant.",
     "suggestedEnergySource": "Vorschlag aus dem Energie-Dashboard in Home Assistant.",
     "suggestedDeviceSource": "Vorschlag aus dem Geräteregister in Home Assistant.",
-    "suggestionConflict": "Die Einstellung wurde inzwischen geändert. Verwirf den Entwurf und starte die automatische Vorauswahl erneut.",
+    "suggestionConflict": "Die Einstellung wurde inzwischen geändert. Verwirf den Entwurf und prüfe den aktuellen Wert.",
     "deviceDiscovery": "Geräte finden",
     "deviceDiscoverySearchHome": "Home Assistant durchsuchen",
     "deviceDiscoverySearchNetwork": "Home Assistant und lokales Netzwerk durchsuchen",
@@ -43,9 +43,9 @@
     "deviceDiscoveryAssignedSource": "Im Einrichtungsassistenten ausgewählter Sensor.",
     "deviceDiscoveryDraftReady": "Die Messzuordnung wurde als Entwurf hinzugefügt.",
     "deviceDiscoveryReviewMapping": "Messzuordnung prüfen",
-    "deviceDiscoveryPendingDraft": "Für die Messzuordnung ist bereits ein Entwurf offen.",
-    "deviceDiscoveryNoMeasurementTargets": "Für diese Sensoren gibt es keine freien, passenden EOS-Messgrößen.",
-    "deviceDiscoveryAssignmentUnavailable": "Diese Zuordnung ist nicht mehr verfügbar. Starte die Gerätesuche erneut.",
+    "deviceDiscoveryPendingDraft": "Messwerte zur Prüfung vorgemerkt.",
+    "deviceDiscoveryNoMeasurementTargets": "Keine passende Messgröße frei. Lege zuerst ein Gerät an und übernimm es. Eigene Zuordnungen sind unter Home Assistant möglich.",
+    "deviceDiscoveryAssignmentUnavailable": "Keine neue eindeutige Zuordnung gefunden. Wähle einen Sensor und eine freie Messgröße oder ordne beides unter Home Assistant zu.",
     "deviceDiscoveryAssignmentError": "Die Zuordnung konnte nicht vorbereitet werden. Versuche es erneut.",
     "importLocation": "Standort aus Home Assistant übernehmen",
     "locationImported": "Breiten- und Längengrad aus Home Assistant übernommen.",
@@ -96,17 +96,46 @@
     "progress": "Fortschritt der Einrichtung",
     "skipToContent": "Zum aktuellen Schritt springen",
     "close": "Schließen",
-    "entryCount": "Einträge: {count}"
+    "entryCount": "Einträge: {count}",
+    "draft": "Offen",
+    "applyStep": "{count} Änderungen übernehmen",
+    "appliedStep": "Alle Änderungen in diesem Schritt wurden übernommen.",
+    "applyStopped": "EOS hat die Übernahme gestoppt. Bereits übernommene Werte bleiben aktiv. Prüfe die offenen Felder.",
+    "suggestedAdapterSource": "Damit EOS die vorgeschlagenen Messwerte lesen kann, aktiviere Home Assistant.",
+    "adapterDisabled": "EOS liest diese Sensoren erst, wenn du Home Assistant als Quelle aktivierst.",
+    "otherSearch": "Lokales Netzwerk oder IP-Adresse",
+    "deviceFilter": "Gerät, Modell oder Sensor suchen",
+    "foundDevices": "Gefundene Geräte",
+    "noMatchingDevice": "Kein Treffer. Ändere die Suche oder trage dein Gerät unten selbst ein.",
+    "deviceAction": "Verwendung in EOS wählen",
+    "newDevice": "Neu · {type}",
+    "existingDevice": "Sensoren für {id}",
+    "addDevice": "Gerät hinzufügen",
+    "suggestSensors": "Sensoren vorschlagen",
+    "searchKeys": "Messschlüssel auswählen",
+    "manualKey": "Eigener Messschlüssel",
+    "addKey": "Hinzufügen",
+    "noMatchingKeys": "Kein passender Schlüssel. Du kannst einen eigenen eintragen.",
+    "moreResults": "Weitere Treffer anzeigen",
+    "preferredEntities": "{count} passende Treffer zuerst. Du kannst auch andere Entitäten wählen.",
+    "forecastEntityHint": "Wähle einen Sensor mit Prognosedaten im Attribut „forecast“ oder gib seine ID ein.",
+    "measurementHint": "Ladezustand als Faktor von 0 bis 1, Leistung in W, Temperatur in °C. Wähle einen Messschlüssel oder gib ihn selbst ein.",
+    "keep": "Übernehmen",
+    "drop": "Verwerfen",
+    "searchNetworkOnly": "Lokales Netzwerk durchsuchen",
+    "useDeviceLocation": "Standort dieses Geräts vorschlagen",
+    "deviceLocationSource": "Vom Browser ermittelt. Prüfe, ob dies dein Zuhause ist.",
+    "deviceLocationError": "Der Browser konnte den Standort nicht bestimmen. Du kannst beide Koordinaten selbst eingeben."
   },
   "steps": {
     "start": {
       "title": "Willkommen",
-      "description": "Richte Prognosen und Energieplanung für dein Zuhause ein. Übernimm Änderungen direkt im jeweiligen Schritt. Du kannst jeden Schritt erneut öffnen und am Ende die Konfiguration speichern.",
+      "description": "Richte EOS für dein Zuhause ein. Du kannst Schritte überspringen, Vorschläge ändern und eigene Werte eintragen. Erst beim Übernehmen werden deine Änderungen aktiv.",
       "hint": "Wähle die Sprache und beginne mit deinem Standort."
     },
     "location": {
       "title": "Standort",
-      "description": "Gib die Koordinaten deines Zuhauses in Dezimalgrad ein, zum Beispiel 48,137 und 11,575 für München. EOS ermittelt daraus die Zeitzone und nutzt den Standort für Prognosen.",
+      "description": "EOS ermittelt die Zeitzone aus deinen Koordinaten. Gib Dezimalgrad ein, z. B. 48,137 und 11,575 für München. Lass die Zeitzone leer, um die automatische Erkennung zu nutzen.",
       "hint": "Prüfe die Koordinaten und verwende die Zeitzone deines Standorts."
     },
     "horizon": {
@@ -126,7 +155,7 @@
     },
     "prices": {
       "title": "Stromtarife",
-      "description": "Lege den Preis für Netzstrom und die Vergütung für eingespeisten Strom fest. Ergänze Gebühren und Steuern, falls sie in deiner Preisquelle fehlen.",
+      "description": "Wähle den Bezugspreis und die Einspeisevergütung. Das erste Zeitfenster gilt für den ganzen Tag. Gib z. B. für 32 ct/kWh den Wert 0,32 ein. Ergänze Gebühren nur, wenn sie im Preis fehlen.",
       "hint": "Wähle die Preisquelle und ergänze die Zeitfenster oder Zugangsdaten für deinen Tarif."
     },
     "load": {
@@ -136,17 +165,17 @@
     },
     "devices": {
       "title": "Geräte",
-      "description": "Füge die Geräte hinzu, die EOS einplanen soll. Gib jedem Gerät eine feste ID. Trage in der Profilanpassung die Speicherkapazität in Wh und die Wechselrichterleistung in W ein.",
+      "description": "Wähle ein gefundenes Gerät oder lege es unten selbst an. Prüfe die Geräte-ID und das Profil. Ergänze die Kapazität oder Leistung, wenn sie im Profil fehlt.",
       "hint": "Prüfe die Geräte-IDs. Ergänze Speicherkapazität oder Wechselrichterleistung, falls sie im jeweiligen Profil fehlen."
     },
     "measurements": {
       "title": "Messwerte",
-      "description": "Wähle die Quelle deiner Messwerte. Für den Ladestand von Batterien und Fahrzeugen gilt eine Skala von 0 bis 1. Stromzähler liefern fortlaufende Zählerstände in kWh.",
+      "description": "Wähle, wie Messwerte zu EOS gelangen. Home Assistant trägt die Schlüssel der Verbrauchszähler automatisch ein. Für eigene Quellen kannst du sie unten ergänzen.",
       "hint": "Wähle einen Adapter oder richte dein eigenes System so ein, dass es die Ladestände an EOS sendet."
     },
     "homeassistant": {
       "title": "Home Assistant",
-      "description": "Wenn EOS als Home-Assistant-App läuft, ordne den Messwerten Sensoren zu und wähle die Entitäten für Gerätevorgaben. Eine Automation in Home Assistant kann diese Vorgaben umsetzen.",
+      "description": "Ordne Messwerten ihre Sensoren zu. Für Zähler brauchst du fortlaufende Energiezähler in kWh. Gerätevorgaben können deine Automationen in Home Assistant ausführen.",
       "hint": "Starte EOS als Home-Assistant-App. Ordne jeder Batterie und jedem Fahrzeug einen Ladestandsensor zu und wähle die Entitäten für Gerätevorgaben."
     },
     "finish": {
@@ -283,10 +312,12 @@
     "duration": "Dauer je Durchlauf (Stunden)",
     "key": "EOS-Schlüssel",
     "duplicate": "Jeder Eintrag braucht einen eindeutigen Schlüssel.",
-    "connectedBattery": "ID der angeschlossenen Batterie",
+    "connectedBattery": "Angeschlossener Speicher (ID)",
     "row": "Eintrag",
     "startTime": "Startzeit",
     "windowDuration": "Dauer (z. B. 02:00:00)",
-    "value": "Wert"
+    "value": "Wert",
+    "profile": "Geräteprofil",
+    "directions": "Nord, Nordost, Ost, Südost, Süd, Südwest, West, Nordwest"
   }
 }

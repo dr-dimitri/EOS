@@ -17,6 +17,9 @@ from akkudoktoreos.adapter.setuphomeassistant import (
 )
 from akkudoktoreos.config.config import ConfigEOS, GeneralSettings
 from akkudoktoreos.config.configabc import ConfigSaveMode
+from akkudoktoreos.devices.settings.batterysettings import BATTERY_DEFAULT_PROFILE
+from akkudoktoreos.devices.settings.homeappliancesettings import HomeApplianceCommonSettings
+from akkudoktoreos.devices.settings.invertersettings import INVERTER_DEFAULT_PROFILE
 from akkudoktoreos.prediction.elecpriceenergycharts import EnergyChartsBiddingZones
 from akkudoktoreos.server.dash.configuration import create_config_details, get_nested_value
 from akkudoktoreos.server.dash.uihints import UI_HINTS
@@ -72,6 +75,8 @@ _REVIEW_COUNTS = {
     "adapter.homeassistant.device_measurement_entity_ids",
     "adapter.homeassistant.device_instruction_entity_ids",
     "adapter.homeassistant.config_entity_ids",
+    "adapter.homeassistant.solution_entity_ids",
+    *(f"adapter.homeassistant.{field}" for field in _METER_FIELDS.values()),
 }
 _DEVICE_GROUPS = ("batteries", "electric_vehicles", "inverters", "home_appliances")
 _MEASUREMENT_PROPERTIES = {
@@ -100,7 +105,7 @@ class SetupError(Exception):
 class SetupSuggestion(TypedDict):
     """An editable proposal bound to a known guided setup field."""
 
-    step: Literal["location", "homeassistant"]
+    step: Literal["location", "measurements", "homeassistant"]
     key: str
     value: float | list[str] | dict[str, str]
     expectedValue: float | list[str] | dict[str, str] | None
@@ -362,6 +367,12 @@ def _field(key: str, details: dict[str, dict], config: dict[str, Any]) -> dict[s
     elif key == "general.config_save_mode":
         options = list(ConfigSaveMode)
         widget = "select"
+    elif key == "measurement.load_emr_keys":
+        options = _metadata_strings(config_value(details, "measurement.keys"))
+        options.extend(
+            _metadata_strings(config_value(details, "adapter.homeassistant.load_emr_entity_ids"))
+        )
+        widget = "select_list"
     elif key in {"elecprice.energycharts.bidding_zone", "feedintariff.energycharts.bidding_zone"}:
         options = list(EnergyChartsBiddingZones)
         widget = "select"
@@ -431,6 +442,19 @@ def _home_assistant_info(eos_url: str, *, include_entities: bool) -> dict[str, A
         return {}
 
 
+def _profile_names(eos_url: str, kind: Literal["battery", "inverter"]) -> list[str]:
+    """Offer the connected server's profiles, keeping manual setup usable offline."""
+    try:
+        response = requests.get(f"{eos_url}/v1/profile/{kind}", timeout=2)
+        response.raise_for_status()
+        entries = response.json()
+    except (requests.RequestException, ValueError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    return _metadata_strings([item.get("name") for item in entries if isinstance(item, dict)])
+
+
 def _snapshot(
     config: dict[str, Any], step: WizardStep, eos_url: str, *, include_metadata: bool = True
 ) -> dict[str, Any]:
@@ -454,11 +478,15 @@ def _snapshot(
         ],
         "fields": [_field(name, details, config) for name in names],
     }
-    if include_metadata and step.id in {"location", "homeassistant"}:
-        info = _home_assistant_info(eos_url, include_entities=step.id == "homeassistant")
+    needs_entities = step.id == "homeassistant" or "pvforecast.homeassistant.entity_id" in names
+    if include_metadata and (step.id in {"start", "location", "devices"} or needs_entities):
+        info = _home_assistant_info(eos_url, include_entities=needs_entities)
+        if step.id in {"start", "devices"} and "available" in info:
+            state["homeAssistantAvailable"] = info["available"]
         if step.id == "location":
             state["canImportHomeLocation"] = info.get("available") is True
-        else:
+            state["timezone"] = config_value(details, "general.timezone")
+        if needs_entities:
             entities = {entity["id"]: entity for entity in info.get("entities", [])}
             if info.get("available") or info.get("legacy"):
                 # Older EOS servers can omit domains or lack the metadata endpoint entirely.
@@ -469,10 +497,28 @@ def _snapshot(
                             entity_id, {"id": entity_id, "name": entity_id, "kind": "state"}
                         )
             state["entities"] = list(entities.values())
+    if step.id == "homeassistant":
+        state["adapterEnabled"] = "HomeAssistant" in (
+            config_value(details, "adapter.provider") or []
+        )
     if step.id == "finish":
         state["summary"] = _review(details)
     if step.id == "devices":
         state["measurementTargets"] = _configured_measurement_targets(config)
+        if include_metadata:
+            state["profiles"] = {
+                "battery": _profile_names(eos_url, "battery"),
+                "inverter": _profile_names(eos_url, "inverter"),
+            }
+            state["deviceDefaults"] = {
+                "devices.batteries": {"battery_profile": BATTERY_DEFAULT_PROFILE},
+                "devices.electric_vehicles": {"battery_profile": BATTERY_DEFAULT_PROFILE},
+                "devices.inverters": {"inverter_profile": INVERTER_DEFAULT_PROFILE},
+                "devices.home_appliances": {
+                    name: HomeApplianceCommonSettings.model_fields[name].default
+                    for name in ("consumption_wh", "duration_h")
+                },
+            }
     return state
 
 
@@ -563,6 +609,21 @@ def setup_suggestions(eos_host: str, eos_port: str | int) -> SetupSuggestions:
 
         if (mapping := _device_mapping_suggestion(config, home["devices"])) is not None:
             suggestions.append(mapping)
+
+        adapters = config["adapter"]
+        if (
+            any(suggestion["step"] == "homeassistant" for suggestion in suggestions)
+            and adapters.get("provider", ...) is None
+            and "HomeAssistant" in _metadata_strings(adapters.get("providers"))
+        ):
+            suggestions.append(
+                {
+                    "step": "measurements",
+                    "key": "adapter.provider",
+                    "value": ["HomeAssistant"],
+                    "expectedValue": None,
+                }
+            )
 
     return {"available": True, "suggestions": suggestions}
 
@@ -717,8 +778,34 @@ def _suggest_selected_device(eos_url: str, data: dict[str, Any]) -> SetupSuggest
     return {"available": True, "suggestions": [mapping] if mapping else []}
 
 
+def _apply_coordinates(eos_url: str, data: dict[str, Any]) -> dict[str, Any]:
+    """Apply a reviewed coordinate pair in one sparse update to the connected EOS."""
+    coordinates = data.get("value")
+    if (
+        not isinstance(coordinates, dict)
+        or coordinates.keys() != _COORDINATE_LIMITS.keys()
+        or any(
+            type(coordinates[name]) not in (int, float) or not -limit <= coordinates[name] <= limit
+            for name, limit in _COORDINATE_LIMITS.items()
+        )
+    ):
+        raise SetupError("invalid", 400)
+    url = f"{eos_url}/v1/config"
+    step = wizard_step("location")
+    current = _snapshot(_request("GET", url), step, eos_url, include_metadata=False)
+    editable = {
+        field["key"]: field["value"] for field in current["fields"] if not field["readonly"]
+    }
+    if any(f"general.{name}" not in editable for name in coordinates):
+        raise SetupError("invalid", 400)
+    if data.get("expectedValue") != {name: editable[f"general.{name}"] for name in coordinates}:
+        raise SetupError("suggestion_conflict", 409)
+    config = _request("PUT", url, value={"general": coordinates})
+    return _snapshot(config, step, eos_url)
+
+
 def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> dict[str, Any]:
-    """Apply one visible field or save on the final step and return the resulting state.
+    """Apply a visible setting or save on the final step and return the resulting state.
 
     Args:
         eos_host: Hostname of the connected EOS server.
@@ -737,6 +824,8 @@ def setup_action(eos_host: str, eos_port: str | int, data: dict[str, Any]) -> di
         return dict(_assign_selected_sensor(eos_url, data))
     if data.get("action") == "suggest_device" and step.id == "devices":
         return dict(_suggest_selected_device(eos_url, data))
+    if data.get("action") == "apply_coordinates" and step.id == "location":
+        return _apply_coordinates(eos_url, data)
     if data.get("action") == "import_home_location" and step.id == "location":
         try:
             config = _request("PUT", f"{eos_url}/v1/adapter/homeassistant/location")

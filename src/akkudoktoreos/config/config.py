@@ -365,7 +365,7 @@ class GeneralSettings(SettingsBaseModel):
         """Timezone: 'timezone_override' if set, else looked up from latitude and longitude."""
         if self.timezone_override is not None:
             return self.timezone_override
-        if self.latitude and self.longitude:
+        if self.latitude is not None and self.longitude is not None:
             return to_timezone(location=(self.latitude, self.longitude), as_string=True)
         return None
 

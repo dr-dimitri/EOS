@@ -11,7 +11,7 @@
     "suggestedLocationSource": "Suggested from the home location in Home Assistant.",
     "suggestedEnergySource": "Suggested from the Energy dashboard in Home Assistant.",
     "suggestedDeviceSource": "Suggested from the Home Assistant device registry.",
-    "suggestionConflict": "This setting has changed. Discard the draft and run automatic preselection again.",
+    "suggestionConflict": "This setting has changed. Discard the draft and check the current value.",
     "deviceDiscovery": "Find devices",
     "deviceDiscoverySearchHome": "Search Home Assistant",
     "deviceDiscoverySearchNetwork": "Search Home Assistant and the local network",
@@ -43,9 +43,9 @@
     "deviceDiscoveryAssignedSource": "Sensor selected in guided setup.",
     "deviceDiscoveryDraftReady": "The measurement mapping was added as a draft.",
     "deviceDiscoveryReviewMapping": "Review measurement mapping",
-    "deviceDiscoveryPendingDraft": "There is already a pending measurement mapping draft.",
-    "deviceDiscoveryNoMeasurementTargets": "There are no available EOS measurements that match these sensors.",
-    "deviceDiscoveryAssignmentUnavailable": "This mapping is no longer available. Search for devices again.",
+    "deviceDiscoveryPendingDraft": "Measurements ready for review.",
+    "deviceDiscoveryNoMeasurementTargets": "No matching measurement is free. Add a device and apply it first. You can also enter custom mappings under Home Assistant.",
+    "deviceDiscoveryAssignmentUnavailable": "No new unique match found. Choose a sensor and a free measurement or map them under Home Assistant.",
     "deviceDiscoveryAssignmentError": "The mapping could not be prepared. Try again.",
     "importLocation": "Use Home Assistant location",
     "locationImported": "Latitude and longitude updated from Home Assistant.",
@@ -96,17 +96,46 @@
     "progress": "Setup progress",
     "skipToContent": "Skip to current step",
     "close": "Close",
-    "entryCount": "Entries: {count}"
+    "entryCount": "Entries: {count}",
+    "draft": "Pending",
+    "applyStep": "Apply {count} changes",
+    "appliedStep": "All changes in this step have been applied.",
+    "applyStopped": "EOS stopped applying changes. Earlier updates are active. Check the remaining fields.",
+    "suggestedAdapterSource": "Enable Home Assistant so EOS can read the suggested measurements.",
+    "adapterDisabled": "To read these sensors, first enable Home Assistant as a source.",
+    "otherSearch": "Local network or IP address",
+    "deviceFilter": "Find a device, model or sensor",
+    "foundDevices": "Discovered devices",
+    "noMatchingDevice": "No match. Change the search or add your device manually below.",
+    "deviceAction": "Choose how to use this device",
+    "newDevice": "New · {type}",
+    "existingDevice": "Sensors for {id}",
+    "addDevice": "Add device",
+    "suggestSensors": "Suggest sensors",
+    "searchKeys": "Choose a measurement key",
+    "manualKey": "Custom measurement key",
+    "addKey": "Add key",
+    "noMatchingKeys": "No matching keys. You can enter your own.",
+    "moreResults": "Show more results",
+    "preferredEntities": "{count} matching results first. You can also choose other entities.",
+    "forecastEntityHint": "Choose a sensor with forecast data in its “forecast” attribute or enter its ID.",
+    "measurementHint": "Use a charge level from 0 to 1, power in W and temperature in °C. Choose a measurement key or enter your own.",
+    "keep": "Apply",
+    "drop": "Discard",
+    "searchNetworkOnly": "Search local network",
+    "useDeviceLocation": "Suggest this device’s location",
+    "deviceLocationSource": "From your browser. Check that this is your home.",
+    "deviceLocationError": "The browser could not determine your location. You can enter the coordinates manually."
   },
   "steps": {
     "start": {
       "title": "Welcome",
-      "description": "Set up forecasts and energy planning for your home. Apply changes as you go, revisit any step and save the configuration at the end.",
+      "description": "Set up EOS for your home. You can skip steps, edit suggestions and enter your own values. Changes take effect when you apply them.",
       "hint": "Choose a language and start with your location."
     },
     "location": {
       "title": "Location",
-      "description": "Enter the coordinates of your home in decimal degrees, for example 48.137 and 11.575 for Munich. EOS uses them for forecasts and to find your time zone.",
+      "description": "EOS finds your time zone from the coordinates. Enter decimal degrees, e.g. 48.137 and 11.575 for Munich. Leave the time zone blank to use automatic detection.",
       "hint": "Check the coordinates and use the time zone of your home."
     },
     "horizon": {
@@ -126,7 +155,7 @@
     },
     "prices": {
       "title": "Electricity tariffs",
-      "description": "Choose what you pay for electricity and what you earn for feeding power into the grid. Add fees and taxes only if your price source excludes them.",
+      "description": "Choose electricity and feed-in prices. The first time window covers the whole day. Enter 0.32 for 32 cents per kWh. Add fees only if the price excludes them.",
       "hint": "Choose a price source and enter the time windows or account details your tariff needs."
     },
     "load": {
@@ -136,17 +165,17 @@
     },
     "devices": {
       "title": "Devices",
-      "description": "Add the devices EOS should plan for. Give each a stable device ID. Enter battery capacity in Wh and inverter power in W in the profile adjustments.",
+      "description": "Choose a discovered device or add your own below. Check the device ID and profile. Enter the capacity or power rating if the profile does not include it.",
       "hint": "Check each device ID and enter any battery capacity or inverter power missing from its profile."
     },
     "measurements": {
       "title": "Measurements",
-      "description": "Choose where readings come from. Battery and vehicle charge levels use a scale from 0 to 1. Electricity meters report cumulative energy in kWh.",
+      "description": "Choose how readings reach EOS. Home Assistant adds consumption meter keys automatically. You can add keys for other sources below.",
       "hint": "Choose an adapter or arrange for your own system to send charge levels to EOS."
     },
     "homeassistant": {
       "title": "Home Assistant",
-      "description": "If EOS runs as a Home Assistant app, map sensors to readings and choose where EOS writes device instructions. An automation in Home Assistant can act on those instructions.",
+      "description": "Map measurements to their sensors. For meters, choose cumulative energy readings in kWh. Your Home Assistant automations can act on instructions from EOS.",
       "hint": "Run EOS as a Home Assistant app, map a charge-level sensor for each battery or vehicle and choose instruction entities."
     },
     "finish": {
@@ -287,6 +316,8 @@
     "row": "Entry",
     "startTime": "Start time",
     "windowDuration": "Duration (e.g. 2 hours)",
-    "value": "Value"
+    "value": "Value",
+    "profile": "Device profile",
+    "directions": "North, Northeast, East, Southeast, South, Southwest, West, Northwest"
   }
 }

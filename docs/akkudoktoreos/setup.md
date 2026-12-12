@@ -18,41 +18,64 @@ browser when available. Choose **Start setup**, then move through the steps with
 **Back**. To revisit a setting directly, select its step in the navigation. On a phone, use
 the step selector above the form.
 
-In the Home Assistant add-on, choose **Automatic preselection** on the first page to prepare
-drafts for your home coordinates and compatible energy meters configured in the Home Assistant
-Energy dashboard. The assistant can also propose state of charge and temperature readings
-when an existing EOS device ID matches a unique Home Assistant device and the reading has a
-single compatible source.
-Follow the links in the review prompt, check each proposed value and choose **Apply change** when
-it is correct. The assistant keeps your existing edits and meter selections.
+### Start with suggestions
 
-In the Home Assistant add-on, choose **Use Home Assistant location** in the **Location** step
-to apply the home latitude and longitude together. You can edit either coordinate afterwards.
+When you open **Welcome** in the Home Assistant add-on, EOS looks for your home coordinates,
+cumulative meters from the Energy dashboard and unambiguous charge-level or temperature
+sensors for matching EOS devices. If the proposed readings need the Home Assistant adapter
+and you have not selected an adapter, EOS suggests enabling it under **Measurements**.
+Follow the review links to edit or discard the suggestions. **Automatic preselection** repeats
+the search. It keeps existing edits and meter selections.
 
-Choose **Find devices** from **Start** or open the discovery section in **Devices**. **Search Home
-Assistant** lists registered devices with at least one enabled, visible sensor. **Search
-Home Assistant and the local network** also looks for Shelly Gen2 and later. That search
-requires the EOS process to receive local discovery traffic. Enter a private IPv4 address to
-check for Shelly (including Gen1) or Fronius with the Solar API enabled.
+Under **Location**, **Use Home Assistant location** imports both coordinates directly.
+Without the add-on, a browser with location access can suggest the position of your phone
+or computer on request. Check that you are at home before applying it. You can always type
+both coordinates. Leave the time zone override empty to let EOS determine your time zone.
 
-Results show their source, available device details, and any EOS profile whose model exactly
-matches the reported device. Choose **Show sensors** to see a device's sensors. For a supported
-sensor, select a free, compatible measurement on an existing EOS device and choose **Assign
-sensor**. Review the draft in **Home Assistant** and choose **Apply change**.
+For a **fixed price**, add the first time window and enter the price per kWh, e.g. `0.32` for
+32 cents. The first window starts at midnight and lasts a full day. For different prices
+throughout the day, edit its duration and add the other windows.
 
-In the **Home Assistant** step, open **Find an entity** and choose an entity type, such as
-`sensor` or `input_number`. You can combine that filter with a search by friendly name or
-entity ID. For meter readings, choose a cumulative energy sensor measured in kWh and check
-its direction. You can also enter an entity ID manually, for example when Home Assistant is
-unavailable. The selected entities appear as read-only values. Choose **×** beside a name to
-remove that entity.
+### Add a device
 
-Choose **Apply change** to send a field to EOS. Changing steps or switching languages keeps
-edits in the open page. The final review links back to each topic, lists unapplied changes and
-lets you save the configuration file. Choose **Reset drafts** to discard all unapplied changes
-and return to the first step. EOS uses applied changes immediately. Leaving the page
-discards unapplied edits. Reopening the assistant restores the language and last step in the
-same browser.
+1. Open **Devices**. The add-on lists Home Assistant devices with visible, enabled sensors.
+   Use the selector to choose one. In long lists you can search by device, model or sensor.
+   Open **Local network or IP address** to start a local search or check a private IPv4 address.
+   Network discovery supports Shelly Gen2 and later. A direct IP check also supports Shelly
+   Gen1 and Fronius with the Solar API enabled.
+2. Choose a device type and **Add device**, or use **Add entry** directly under the type for
+   a device you did not find. Check the proposed ID and profile. EOS uses an exact model match
+   when there is a single matching profile. You can choose a different profile or enter its name.
+3. Enter any missing battery capacity in Wh or inverter power in W. You can select a battery
+   ID when connecting an inverter or type the ID yourself. Apply the device settings to make
+   their measurements available.
+
+### Connect sensors
+
+For a discovered Home Assistant device, choose an existing EOS device and **Suggest sensors**
+to prepare unique charge-level and temperature matches. Alternatively, open **Show sensors**,
+choose a free compatible measurement and select **Assign sensor**. You can collect several
+assignments before opening **Review measurement mapping**.
+
+In **Home Assistant**, pick an EOS measurement or configuration path, or type your own.
+Open **Find an entity** to search by type, friendly name or ID. Matching types appear first
+where available. Other results and manual ID entry remain accessible. For meters, choose a
+cumulative energy sensor in kWh and check its direction. Charge levels must be factors from
+0 to 1. Choose **×** beside a name to remove it.
+
+### Review and save
+
+Use **Apply change** to activate a single edit. When several changes can be applied together,
+the button below the fields shows the number of changes. Confirm provider choices separately
+to load their settings. EOS updates both coordinates together when you apply the pair.
+Other changes are applied in order. If an update fails, earlier changes remain active and
+the remaining drafts stay editable.
+
+Changing steps or languages keeps drafts in the open page. The navigation marks steps with
+pending edits. At the final review, apply or discard outstanding changes before saving the
+configuration file. **Reset drafts** discards all unapplied changes and returns to the start.
+Leaving the page discards drafts. Reopening the assistant restores the language and last step
+in the same browser.
 
 ![EOSdash setup assistant](../_static/eosdash_setup.png)
 

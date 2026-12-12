@@ -249,6 +249,61 @@ class TestEOSdashInBrowser:
             page.locator("#step-jump").select_option("location")
             expect(latitude).to_have_value("48.321")
 
+    def test_guided_local_position_requires_explicit_confirmation(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Offer the browser location on request and apply it as a pair after review."""
+        from playwright.sync_api import expect
+
+        with chromium.new_page(
+            locale="en-US",
+            permissions=["geolocation"],
+            geolocation={"latitude": 51.4824, "longitude": 0.0},
+        ) as page:
+            writes: list[str] = []
+            page.on("request", lambda request: writes.append(request.method))
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#location")
+            page.get_by_role("button", name="Suggest this device’s location").click()
+            expect(page.get_by_label("Latitude (°)", exact=True)).to_have_value("51.4824")
+            expect(page.get_by_label("Longitude (°)", exact=True)).to_have_value("0")
+            assert set(writes) == {"GET"}
+            with page.expect_request("**/setup/action") as submitted:
+                page.get_by_role("button", name="Apply 2 changes").click()
+            data = submitted.value.post_data_json
+            assert isinstance(data, dict)
+            assert data["action"] == "apply_coordinates"
+            assert data["value"] == {"latitude": 51.4824, "longitude": 0.0}
+            expect(page.locator("#notice")).to_contain_text("applied")
+            expect(page.locator('[id="field-general.timezone_override"]')).to_have_attribute(
+                "placeholder", "Europe/London"
+            )
+            assert writes.count("POST") == 1
+
+    def test_guided_fixed_price_only_needs_a_price(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """A single price covers the day and remains editable after an actual EOS round trip."""
+        from playwright.sync_api import expect
+
+        with chromium.new_page(locale="de-DE", viewport={"width": 360, "height": 800}) as page:
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#prices")
+            source = page.locator('[id="field-elecprice.provider"]')
+            source.select_option("ElecPriceFixed")
+            source.locator("..").get_by_role("button", name="Änderung übernehmen").click()
+            windows = page.locator('form:has([id$="elecprice_marketprice_amt_kwh.windows"])')
+            windows.get_by_role("button", name="Eintrag hinzufügen").click()
+            windows.get_by_label("Wert").fill("0.32")
+            with page.expect_request("**/setup/action") as submitted:
+                windows.get_by_role("button", name="Änderung übernehmen").click()
+            data = submitted.value.post_data_json
+            assert isinstance(data, dict)
+            assert data["value"] == [
+                {"start_time": "00:00:00", "duration": "24 hours", "value": 0.32}
+            ]
+            expect(windows.get_by_role("status")).to_have_text("Änderung übernommen")
+            expect(windows.get_by_label("Wert")).to_have_value("0.32")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
     def test_setup_wizard_shows_provider_settings(self, dash: DashPage) -> None:
         """Selecting a provider in the setup wizard shows its settings, which work in the wizard."""
         assert dash.open_tab("/eosdash/wizard") == 200
@@ -425,6 +480,129 @@ class TestEOSdashInBrowser:
             expect(mapping.locator(".selected-entity")).to_have_count(1)
             assert reset_requests and set(reset_requests) == {"GET"}
 
+    def test_guided_addon_prepares_meters_and_keeps_failed_changes(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Confirm two meter suggestions together and keep the unresolved change editable."""
+        from playwright.sync_api import expect
+
+        prefix = "adapter.homeassistant."
+        meters = {
+            prefix + "grid_import_emr_entity_ids": "sensor.import",
+            prefix + "grid_export_emr_entity_ids": "sensor.export",
+        }
+        fields = [{"key": key, "kind": "multiselect", "value": []} for key in meters]
+        suggestions = [
+            {"step": "homeassistant", "key": key, "value": [entity], "expectedValue": []}
+            for key, entity in meters.items()
+        ]
+        writes: list[str] = []
+
+        def state(step: str) -> dict[str, Any]:
+            return {
+                "step": step,
+                "homeAssistantAvailable": True,
+                "steps": [{"id": name} for name in ("start", "homeassistant", "finish")],
+                "fields": fields if step == "homeassistant" else [],
+            }
+
+        def write(route: Route) -> None:
+            data = route.request.post_data_json
+            assert isinstance(data, dict)
+            key = data["key"]
+            writes.append(key)
+            assert data["value"] == [meters[key]]
+            assert data["expectedValue"] == []
+            if len(writes) == 2:
+                route.fulfill(status=409, json={"error": "suggestion_conflict"})
+                return
+            fields[0]["value"] = data["value"]
+            route.fulfill(json=state("homeassistant"))
+
+        with chromium.new_page(locale="en-US") as page:
+            page.route(
+                "**/setup/state?*",
+                lambda route: route.fulfill(
+                    json=state(parse_qs(urlsplit(route.request.url).query)["step"][0])
+                ),
+            )
+            page.route(
+                "**/setup/suggestions",
+                lambda route: route.fulfill(json={"available": True, "suggestions": suggestions}),
+            )
+            page.route("**/setup/action", write)
+            page.goto(f"{servers['eosdash_server']}/eosdash/setup/#start")
+            page.get_by_role("region", name="Review automatic suggestions").get_by_role(
+                "link"
+            ).click()
+            apply = page.get_by_role("button", name="Apply 2 changes")
+            expect(apply).to_be_visible()
+            assert not writes
+            apply.click()
+            expect(page.get_by_text("This setting has changed.", exact=False)).to_be_visible()
+            expect(apply).to_be_hidden()
+            expect(page.locator(".selected-entity > span")).to_have_text(
+                ["sensor.import", "sensor.export"]
+            )
+            assert writes == list(meters)
+
+    def test_guided_device_from_search_and_custom_profile(
+        self, chromium: Browser, servers: dict[str, Any]
+    ) -> None:
+        """Discover, edit and link devices without any network scan or implicit write."""
+        from playwright.sync_api import expect
+
+        device: dict[str, Any] = {
+            "id": "homeassistant:battery",
+            "source": "homeassistant",
+            "name": "Keller Süd",
+            "model": "Storage",
+            "entities": [{"name": "Ladestand", "id": "sensor.garage_soc", "kind": "soc"}],
+            "profiles": [{"kind": "battery", "name": "keller-lfp"}],
+        }
+        devices = [
+            {**device, "name": f"Meter {i}", "id": f"homeassistant:{i}", "entities": []}
+            for i in range(6)
+        ]
+        requests_seen: list[str] = []
+        base = str(servers["eosdash_server"])
+        state = requests.get(f"{base}/eosdash/setup/state?step=devices", timeout=10).json()
+        state["homeAssistantAvailable"] = True
+        with chromium.new_page(locale="de-DE", viewport={"width": 390, "height": 844}) as page:
+            page.route("**/setup/state?*", lambda route: route.fulfill(json=state))
+            page.route(
+                "**/setup/devices",
+                lambda route: route.fulfill(
+                    json={"devices": [*devices, device], "measurementTargets": []}
+                ),
+            )
+            page.on("request", lambda request: requests_seen.append(request.method))
+            page.goto(f"{base}/eosdash/setup/#devices")
+            search = page.get_by_role("searchbox", name="Gerät, Modell oder Sensor suchen")
+            search.fill("garage_soc")
+            expect(page.get_by_label("Gefundene Geräte")).to_have_value(device["id"])
+            page.get_by_role("button", name="Gerät hinzufügen", exact=True).click()
+            battery = page.locator('[id="field-devices.batteries"]')
+            expect(battery.get_by_label("Geräte-ID")).to_have_value("keller_sud")
+            expect(battery.get_by_label("Geräteprofil")).to_have_value("keller-lfp")
+            battery.get_by_label("Geräteprofil").fill("mein-eigenes-profil")
+            battery.get_by_label("Batteriekapazität").fill("7500")
+            search.fill("not-found")
+            inverter = page.locator('[id="field-devices.inverters"]')
+            inverter.get_by_role("button", name="Eintrag hinzufügen").click()
+            inverter.get_by_label("Geräte-ID").fill("wechselrichter")
+            connected = inverter.get_by_label("Angeschlossener Speicher")
+            assert connected.evaluate("input => input.list.options[0].value") == "keller_sud"
+            battery.get_by_label("Geräte-ID").fill("speicher")
+            connected.focus()
+            assert connected.evaluate("input => input.list.options[0].value") == "speicher"
+            connected.fill("eigene_id")
+            page.locator("#language").select_option("en")
+            expect(inverter.get_by_label("Connected battery ID")).to_have_value("eigene_id")
+            expect(battery.get_by_label("Device profile")).to_have_value("mein-eigenes-profil")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert set(requests_seen) == {"GET"}
+
     def test_guided_device_discovery_assigns_an_explicit_sensor_in_a_draft(
         self, chromium: Browser, servers: dict[str, Any]
     ) -> None:
@@ -534,7 +712,9 @@ class TestEOSdashInBrowser:
             page.get_by_role("link", name="Geräte finden").click()
             discovery = page.get_by_role("region", name="Geräte finden")
             discovery.get_by_role("button", name="Home Assistant durchsuchen", exact=True).click()
-            expect(discovery.get_by_text("Garage battery")).to_be_visible()
+            devices = discovery.get_by_label("Gefundene Geräte")
+            expect(devices).to_have_value(ha_device["id"])
+            expect(devices.locator("option")).to_have_text(["Garage battery"])
             expect(
                 discovery.get_by_text("Passende EOS-Profile: KOSTAL PLENTICORE plus")
             ).to_be_visible()
@@ -542,15 +722,19 @@ class TestEOSdashInBrowser:
             expect(discovery.get_by_text("sensor.garage_charge")).to_contain_text("Ladezustand")
             expect(discovery.get_by_text("Solar inverter")).to_have_count(0)
 
+            discovery.get_by_text("Lokales Netzwerk oder IP-Adresse").click()
             discovery.get_by_role(
                 "button", name="Home Assistant und lokales Netzwerk durchsuchen"
             ).click()
-            expect(discovery.get_by_text("Solar inverter")).to_be_visible()
+            expect(devices.locator("option")).to_have_text(["Garage battery", "Solar inverter"])
+            devices.select_option(network_device["id"])
+            expect(discovery.get_by_text("Fronius", exact=False)).to_be_visible()
             discovery.get_by_label("Private IPv4-Adresse").fill("192.168.1.55")
             discovery.get_by_role("button", name="IP prüfen").click()
             expect(page.locator("#step")).to_have_attribute("aria-busy", "false")
             expect(discovery.get_by_text("192.168.1.55", exact=False)).to_be_visible()
-            expect(discovery.get_by_text("Garage battery")).to_be_visible()
+            expect(devices.locator("option")).to_have_text(["Garage battery", "Solar inverter"])
+            devices.select_option(ha_device["id"])
             discovery.get_by_text("Sensoren anzeigen").click()
             power = discovery.get_by_label("EOS-Messgröße für PV power (sensor.garage_power)")
             expect(power.locator("option")).to_have_text(
@@ -570,13 +754,21 @@ class TestEOSdashInBrowser:
                     "spare · spare-soc-factor",
                 ]
             )
-            assign = reserve.get_by_role("button", name="Sensor zuweisen")
+            assign = reserve.get_by_role("button", name="Sensor zuweisen", include_hidden=True)
             expect(assign).to_be_disabled()
+            expect(assign).to_be_hidden()
             target.select_option(label="spare · spare-soc-factor")
+            expect(assign).to_be_visible()
             assign.click()
+            expect(discovery.get_by_role("link", name="Messzuordnung prüfen")).to_be_visible()
+            assert power.count() == 1, "Another sensor must be assignable before applying the draft"
+            power.select_option(label="garage inverter · garage-ac-power")
+            power.locator("..").get_by_role("button", name="Sensor zuweisen").click()
+            expect(page.locator("#step")).to_have_attribute("aria-busy", "false")
             discovery.get_by_role("link", name="Messzuordnung prüfen").click()
             mapping = page.locator(f'[id="field-{mapping_key}"]')
             expect(mapping).to_contain_text("sensor.garage_reserve")
+            expect(mapping).to_contain_text("sensor.garage_power")
             expect(mapping).to_contain_text("sensor.other_power")
             expect(mapping).to_contain_text("Im Einrichtungsassistenten ausgewählter Sensor.")
             expect(mapping.get_by_text("sensor.garage_charge")).to_have_count(0)
@@ -588,7 +780,15 @@ class TestEOSdashInBrowser:
                     "entityId": "sensor.garage_reserve",
                     "targetId": "spare",
                     "measurementKey": "spare-soc-factor",
-                }
+                },
+                {
+                    "action": "assign_sensor",
+                    "step": "devices",
+                    "deviceId": "homeassistant:ha-battery",
+                    "entityId": "sensor.garage_power",
+                    "targetId": "garage inverter",
+                    "measurementKey": "garage-ac-power",
+                },
             ]
             assert saved_mapping == original_mapping
 
@@ -596,12 +796,16 @@ class TestEOSdashInBrowser:
             form.get_by_role("button", name="Änderung übernehmen").click()
             expect(form.get_by_role("status")).to_have_text("Änderung übernommen")
             expect(mapping).to_contain_text("sensor.garage_reserve")
-            assert actions[1:] == [
+            assert actions[2:] == [
                 {
                     "action": "update",
                     "step": "homeassistant",
                     "key": mapping_key,
-                    "value": {**original_mapping, "spare-soc-factor": "sensor.garage_reserve"},
+                    "value": {
+                        **original_mapping,
+                        "spare-soc-factor": "sensor.garage_reserve",
+                        "garage-ac-power": "sensor.garage_power",
+                    },
                     "expectedValue": original_mapping,
                 }
             ]
@@ -720,10 +924,14 @@ class TestEOSdashInBrowser:
                 },
             ],
             "entities": [
-                {"id": "sensor.import", "name": "Netzbezug Haus", "kind": "energy"},
                 {"id": "sensor.power", "name": "Batterieleistung", "kind": "power"},
+                {"id": "sensor.import", "name": "Netzbezug Haus", "kind": "energy"},
                 {"id": "input_number.limit", "name": "Batteriegrenze", "kind": "positive_power"},
                 {"id": "input_text.timezone", "name": "Zeitzone", "kind": "state"},
+                *[
+                    {"id": f"sensor.extra_{i}", "name": f"Quelle {i}", "kind": "state"}
+                    for i in range(35)
+                ],
             ],
         }
         with chromium.new_page(locale="de-DE") as page:
@@ -739,6 +947,9 @@ class TestEOSdashInBrowser:
             entity_type = meter.get_by_label("Entitätstyp")
             search = meter.get_by_role("searchbox", name="Name oder Entitäts-ID")
             expect(entity_type).to_have_value("")
+            expect(results.first).to_contain_text("Netzbezug Haus")
+            meter.get_by_role("button", name="Weitere Treffer anzeigen").click()
+            expect(results.last).to_contain_text("sensor.extra_34")
             search.fill("BATTERIE")
             expect(results).to_have_count(2)
             entity_type.select_option("input_number")
@@ -793,6 +1004,7 @@ class TestEOSdashInBrowser:
                 "step": "homeassistant",
                 "key": prefix + "device_measurement_entity_ids",
                 "value": {"battery-power-l1-w": "sensor.power"},
+                "expectedValue": {"battery_soc_factor": "sensor.legacy_soc"},
             }
             outputs = page.locator("form").filter(
                 has=page.locator(f'[id="field-{prefix}solution_entity_ids"]')
@@ -801,6 +1013,11 @@ class TestEOSdashInBrowser:
             expect(outputs.locator("details li button")).to_have_text("sensor.eos_future_solution")
 
             setting = page.locator(f'[id="field-{prefix}config_entity_ids"]')
+            setting_key = setting.get_by_label("EOS-Schlüssel")
+            assert (
+                setting_key.evaluate("el => el.list.options[0].value")
+                == "general/timezone_override"
+            )
             setting.get_by_text("Entität suchen", exact=True).click()
             setting.get_by_label("Entitätstyp").select_option("input_text")
             setting.get_by_role("button", name="Zeitzone input_text.timezone").click()

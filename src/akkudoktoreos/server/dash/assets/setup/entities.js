@@ -1,4 +1,16 @@
-const resultLimit = 8;
+const pageSize = 30;
+
+// Native suggestions keep the input editable when the catalog is empty or incomplete.
+export function suggestValues(input, id, choices) {
+  const list = document.createElement("datalist");
+  list.id = id;
+  for (const choice of choices) {
+    const {id, name} = typeof choice === "string" ? {id: choice, name: choice} : choice;
+    list.append(new Option(name || id, id));
+  }
+  input.setAttribute("list", id);
+  input.after(list);
+}
 
 function entityType(id) {
   return id.split(".", 1)[0];
@@ -27,11 +39,11 @@ export function selectedEntity(id, entities, words, remove) {
   return entry;
 }
 
-export function entitySearch(entities, words, choose, selection) {
+export function entitySearch(entities, words, choose, selection, preferredKind = () => null, keys = false) {
   const group = document.createElement("details");
   group.className = "entity-search";
   const toggle = document.createElement("summary");
-  toggle.textContent = words.searchEntities;
+  toggle.textContent = keys ? words.searchKeys : words.searchEntities;
   const filters = document.createElement("div");
   filters.className = "entity-filters";
   const type = document.createElement("select");
@@ -45,6 +57,11 @@ export function entitySearch(entities, words, choose, selection) {
   search.autocomplete = "off";
   search.placeholder = words.searchEntityName;
   search.setAttribute("aria-label", words.searchEntityName);
+  type.hidden = keys;
+  if (keys) {
+    search.placeholder = words.searchKeys;
+    search.setAttribute("aria-label", words.searchKeys);
+  }
   filters.append(type, search);
   const list = document.createElement("ul");
   const hint = document.createElement("small");
@@ -55,19 +72,23 @@ export function entitySearch(entities, words, choose, selection) {
   manualId.type = "text";
   manualId.autocomplete = "off";
   manualId.spellcheck = false;
-  manualId.placeholder = words.manualEntityId;
-  manualId.setAttribute("aria-label", words.manualEntityId);
+  manualId.placeholder = keys ? words.manualKey : words.manualEntityId;
+  manualId.setAttribute("aria-label", manualId.placeholder);
   const add = document.createElement("button");
   add.type = "button";
-  add.textContent = words.addEntity;
+  add.textContent = keys ? words.addKey : words.addEntity;
   add.disabled = true;
   manual.append(manualId, add);
-  group.append(toggle, filters, list, hint, manual);
+  const more = document.createElement("button");
+  more.type = "button";
+  more.textContent = words.moreResults;
+  group.append(toggle, filters, hint, list, more, manual);
 
   function select(id) {
     choose(id);
     group.open = false;
     search.value = "";
+    type.value = "";
     manualId.value = "";
     add.disabled = true;
     toggle.focus();
@@ -80,25 +101,40 @@ export function entitySearch(entities, words, choose, selection) {
       !selected.has(id) && (!type.value || entityType(id) === type.value) &&
       (id + " " + name).toLocaleLowerCase().includes(query)
     );
+    const kind = preferredKind();
+    const fits = entity => entity.kind === kind || (kind === "power" && entity.kind === "positive_power");
+    const compatible = kind ? matches.filter(fits) : [];
+    const ordered = compatible.length ? [...compatible, ...matches.filter(entry => !fits(entry))] : matches;
+    hint.textContent = !matches.length ? (keys ? words.noMatchingKeys : words.noMatchingEntities) :
+      compatible.length ? words.preferredEntities.replace("{count}", compatible.length) :
+      matches.length > pageSize ? words.refineEntitySearch.replace("{count}", matches.length) : "";
     list.replaceChildren();
-    for (const {id, name} of matches.slice(0, resultLimit)) {
-      const row = document.createElement("li");
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = name || id;
-      if (name && name !== id) {
-        const identifier = document.createElement("small");
-        identifier.textContent = id;
-        button.append(identifier);
+    list.scrollTop = 0;
+    function appendPage() {
+      const first = list.childElementCount;
+      for (const {id, name} of ordered.slice(first, first + pageSize)) {
+        const row = document.createElement("li");
+        if (list.childElementCount < compatible.length) row.className = "compatible";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name || id;
+        if (name && name !== id) {
+          const identifier = document.createElement("small");
+          identifier.textContent = id;
+          button.append(identifier);
+        }
+        button.onclick = () => select(id);
+        row.append(button);
+        list.append(row);
       }
-      button.onclick = () => select(id);
-      row.append(button);
-      list.append(row);
+      more.hidden = list.childElementCount >= ordered.length;
+      if (first) list.children[first].firstChild.focus();
     }
-    hint.textContent = !matches.length ? words.noMatchingEntities :
-      matches.length > resultLimit ? words.refineEntitySearch.replace("{count}", matches.length) : "";
+    appendPage();
+    more.onclick = appendPage;
     add.disabled = !manualId.value.trim() || selected.has(manualId.value.trim());
   }
+  group.addEventListener("refresh", () => { if (group.open) render(); });
   group.ontoggle = () => {
     if (group.open) render();
   };
